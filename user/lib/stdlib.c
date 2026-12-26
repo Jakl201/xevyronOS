@@ -1,4 +1,4 @@
-/* <stdlib.h>, <string.h>, <time.h>, <signal.h>, <setjmp.h>, <locale.h>: what <xev.h> has not. */
+/* <stdlib.h>, <string.h>, <time.h>, <setjmp.h>, <locale.h>: what <xev.h> has not. */
 #define XEV_RAW
 #include <xev.h>
 #include <stdio.h>
@@ -120,13 +120,16 @@ void srand(unsigned s) { seed = s; }
 long random(void) { return rand(); }
 void srandom(unsigned s) { seed = s; }
 unsigned arc4random(void) { unsigned r; random_get(&r, 4); return r; }
+void arc4random_buf(void *b, size_t n) { for (size_t i = 0; i < n; i += 256) random_get((char *)b + i, MIN(n - i, 256ul)); }
+unsigned arc4random_uniform(unsigned n) { unsigned r; if (n < 2) return 0; do r = arc4random(); while (r < -n % n); return r % n; } /* every number is equally likely */
 
 /* ---- memory, end, environment ---- */
 void *reallocarray(void *p, size_t n, size_t size) { if (size && n > ~0ul / size) { errno = ENOMEM; return NULL; } return realloc(p, n * size); }
 void *aligned_alloc(size_t align, size_t n) { void *p = malloc_aligned(align, n); if (!p) errno = align & (align - 1) || !align ? EINVAL : ENOMEM; return p; }
+void *memalign(size_t align, size_t n) { return aligned_alloc(align, n); }
 int posix_memalign(void **p, size_t align, size_t n) { if (align < sizeof(void *) || align & (align - 1)) return EINVAL; void *r = malloc_aligned(align, n); if (!r) return ENOMEM; *p = r; return 0; }
 void _Exit(int code) { _exit(code); }
-void abort(void) { raise(SIGABRT); _exit(128 + SIGABRT); }
+__attribute__((weak)) void abort(void) { raise(SIGABRT); _exit(128 + SIGABRT); } /* weak: Firefox brings its own */
 void __assert_fail(const char *what, const char *file, int line) { fflush(stdout); fprintf(stderr, "%s:%d: this is not so: %s\n", file, line, what); abort(); }
 int putenv(char *s) { char *e = strchr(s, '='); if (!e) return unsetenv(s); char *n = strndup(s, (size_t)(e - s)); int r = n ? setenv(n, e + 1, 1) : -1; free(n); return r; }
 char *realpath(const char *path, char *out) {
@@ -173,24 +176,7 @@ int wctomb(char *s, wchar_t c) { return s ? utf8_put(s, (u32)c) : 0; }
 size_t mbstowcs(wchar_t *to, const char *s, size_t n) { size_t k = 0; for (;; k++) { wchar_t c; if (to && k == n) return k; int l = mbtowc(&c, s, 4); if (l < 0) return (size_t)-1; if (to) to[k] = c; if (!l) return k; s += l; } }
 size_t wcstombs(char *to, const wchar_t *s, size_t n) { size_t k = 0; for (;; s++) { char b[4]; if (!*s) { if (to && k < n) to[k] = 0; return k; } int l = utf8_put(b, (u32)*s); if (to) { if (k + (size_t)l > n) return k; memcpy(to + k, b, (size_t)l); } k += (size_t)l; } }
 
-/* ---- signals: only those a program sends to itself ---- */
-static sighandler_t handlers[NSIG];
-sighandler_t signal(int sig, sighandler_t f) { if (sig < 1 || sig >= NSIG || sig == SIGKILL || sig == SIGSTOP) { errno = EINVAL; return SIG_ERR; } sighandler_t old = handlers[sig]; handlers[sig] = f; return old; }
-int sigaction(int sig, const struct sigaction *now, struct sigaction *before) {
-    if (sig < 1 || sig >= NSIG) { errno = EINVAL; return -1; }
-    if (before) *before = (struct sigaction){.sa_handler = handlers[sig]};
-    return now && signal(sig, now->sa_handler) == SIG_ERR ? -1 : 0;
-}
-int raise(int sig) {
-    if (sig < 1 || sig >= NSIG) { errno = EINVAL; return -1; }
-    sighandler_t f = handlers[sig];
-    if (f == SIG_IGN || (f == SIG_DFL && (sig == SIGCHLD || sig == SIGCONT || sig == SIGWINCH))) return 0;
-    if (f == SIG_DFL) { flush(); _exit(128 + sig); }
-    handlers[sig] = SIG_DFL;
-    f(sig);
-    if (handlers[sig] == SIG_DFL) handlers[sig] = f;
-    return 0;
-}
+/* ---- jumps ---- */
 __asm__(".section .text.setjmp,\"ax\",@progbits\n.global setjmp\n.type setjmp,@function\nsetjmp:\n movq %rbx,(%rdi)\n movq %rbp,8(%rdi)\n movq %r12,16(%rdi)\n movq %r13,24(%rdi)\n movq %r14,32(%rdi)\n movq %r15,40(%rdi)\n"
         " leaq 8(%rsp),%rdx\n movq %rdx,48(%rdi)\n movq (%rsp),%rdx\n movq %rdx,56(%rdi)\n xorl %eax,%eax\n ret\n.size setjmp,.-setjmp\n"
         ".section .text.longjmp,\"ax\",@progbits\n.global longjmp\n.type longjmp,@function\nlongjmp:\n movl %esi,%eax\n testl %eax,%eax\n jnz 1f\n incl %eax\n1: movq (%rdi),%rbx\n movq 8(%rdi),%rbp\n movq 16(%rdi),%r12\n movq 24(%rdi),%r13\n movq 32(%rdi),%r14\n movq 40(%rdi),%r15\n"
@@ -211,12 +197,12 @@ clock_t clock(void) {
 int nanosleep(const struct timespec *t, struct timespec *rest) { if (t->tv_sec < 0 || t->tv_nsec < 0 || t->tv_nsec > 999999999) { errno = EINVAL; return -1; } SC(sleep, t->tv_sec * 1000000000 + t->tv_nsec); if (rest) *rest = (struct timespec){0, 0}; return 0; }
 int clock_gettime(clockid_t which, struct timespec *t) {
     if (which == CLOCK_PROCESS_CPUTIME_ID) { long us = clock(); *t = (struct timespec){us / 1000000, us % 1000000 * 1000}; return 0; }
-    if (which != CLOCK_REALTIME && which != CLOCK_MONOTONIC) { errno = EINVAL; return -1; }
+    if (which != CLOCK_REALTIME && which != CLOCK_MONOTONIC && which != CLOCK_BOOTTIME) { errno = EINVAL; return -1; }
     i64 n = SC(clock, which == CLOCK_REALTIME ? CLOCK_REALTIME_NS : CLOCK_MONOTONIC);
     *t = (struct timespec){n / 1000000000, n % 1000000000};
     return 0;
 }
-int clock_getres(clockid_t which, struct timespec *t) { if (which < CLOCK_MONOTONIC || which > CLOCK_PROCESS_CPUTIME_ID) { errno = EINVAL; return -1; } if (t) *t = (struct timespec){0, which == CLOCK_PROCESS_CPUTIME_ID ? 1000 : 1}; return 0; }
+int clock_getres(clockid_t which, struct timespec *t) { if (which < CLOCK_MONOTONIC || which > CLOCK_BOOTTIME) { errno = EINVAL; return -1; } if (t) *t = (struct timespec){0, which == CLOCK_PROCESS_CPUTIME_ID ? 1000 : 1}; return 0; }
 int timespec_get(struct timespec *t, int base) { return base == TIME_UTC && !clock_gettime(CLOCK_REALTIME, t) ? base : 0; }
 static long days(long y, int m) { /* from 1970 to the first day of month 0..11 */
     y += m / 12; m %= 12;
@@ -228,10 +214,11 @@ static long days(long y, int m) { /* from 1970 to the first day of month 0..11 *
 struct tm *gmtime_r(const time_t *t, struct tm *o) {
     struct date d;
     time_split(*t, &d);
-    *o = (struct tm){d.sec, d.min, d.hour, d.day, d.mon - 1, d.year - 1900, d.wday, (int)(days(d.year, d.mon - 1) - days(d.year, 0)) + d.day - 1, 0, 0};
+    *o = (struct tm){d.sec, d.min, d.hour, d.day, d.mon - 1, d.year - 1900, d.wday, (int)(days(d.year, d.mon - 1) - days(d.year, 0)) + d.day - 1, 0, 0, "UTC"};
     return o;
 }
-struct tm *localtime_r(const time_t *t, struct tm *o) { bool summer; int off = timezone_offset_at(*t, &summer); time_t l = *t + off; gmtime_r(&l, o); o->tm_isdst = summer; o->tm_gmtoff = off; return o; }
+static const char *zone_kept(const struct tm *t);
+struct tm *localtime_r(const time_t *t, struct tm *o) { bool summer; int off = timezone_offset_at(*t, &summer); time_t l = *t + off; gmtime_r(&l, o); o->tm_isdst = summer; o->tm_gmtoff = off; o->tm_zone = zone_kept(o); return o; }
 /* ---- the variable TZ: std offset [dst [offset] [,start[/time],end[/time]]] ---- */
 struct tz_day { char kind; int m, w, d, time; };
 static const char *tz_word(const char *p, char *o) {
@@ -307,7 +294,6 @@ bool tz_offset(const char *p, i64 t, int *off, bool *summer, char name[16]) {
     return true;
 }
 struct tm *gmtime(const time_t *t) { static struct tm o; return gmtime_r(t, &o); }
-void tzset(void) {}
 struct tm *localtime(const time_t *t) { static struct tm o; return localtime_r(t, &o); }
 time_t timegm(struct tm *t) { time_t v = ((days(t->tm_year + 1900l, t->tm_mon) + t->tm_mday - 1) * 24 + t->tm_hour) * 3600 + t->tm_min * 60l + t->tm_sec; gmtime_r(&v, t); return v; }
 time_t mktime(struct tm *t) {
@@ -327,6 +313,43 @@ time_t mktime(struct tm *t) {
 }
 static const char *const day_names[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
 static const char *const month_names[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+static void zone_name(const struct tm *t, char *b, size_t cap) {
+    char z[16];
+    const char *e = getenv("TZ"), *n;
+    int off;
+    bool summer = t->tm_isdst > 0;
+    struct tm c = *t;
+    if (e && *e == ':') e++;
+    if (!e && config_get("timezone", z, sizeof z) && isalpha(*z)) e = z;
+    if (e && zone_named(e, 0, &summer, &off, &n) && (t->tm_gmtoff || !strcmp(n, "GMT"))) strlcpy(b, n, cap);
+    else if (e && e != z && tz_offset(e, timegm(&c) - t->tm_gmtoff, &off, &summer, z)) strlcpy(b, z, cap);
+    else strlcpy(b, !t->tm_gmtoff ? "UTC" : e ? e : "", cap);
+}
+static const char *zone_kept(const struct tm *t) { /* for tm_zone, which has to stay: a program meets only a few */
+    static struct seen { struct seen *next; char name[16]; } utc = {NULL, "UTC"}, *all = &utc;
+    static struct mutex lock;
+    char b[16];
+    struct seen *s;
+    zone_name(t, b, sizeof b);
+    mutex_lock(&lock);
+    for (s = all; s && strcmp(s->name, b); s = s->next) {}
+    if (!s && (s = malloc(sizeof *s))) { strcpy(s->name, b); s->next = all; all = s; }
+    mutex_unlock(&lock);
+    return s ? s->name : "";
+}
+char *tzname[2] = {"UTC", "UTC"};
+long timezone;
+int daylight;
+void tzset(void) {
+    struct tm m, half[2];
+    time_t now = time(NULL);
+    gmtime_r(&now, &m);
+    for (int i = 0; i < 2; i++) { struct tm d = {.tm_year = m.tm_year, .tm_mon = i * 6, .tm_mday = 1}; time_t t = timegm(&d); localtime_r(&t, &half[i]); }
+    int s = half[0].tm_isdst > 0; /* south of the equator summer is in January */
+    daylight = half[0].tm_isdst > 0 || half[1].tm_isdst > 0;
+    timezone = -half[s].tm_gmtoff;
+    tzname[0] = (char *)half[s].tm_zone; tzname[1] = (char *)half[daylight ? !s : s].tm_zone;
+}
 static int iso_week(const struct tm *t, int *year) { /* the week belongs to the year of its Thursday */
     int th = t->tm_yday - (t->tm_wday + 6) % 7 + 3, y = t->tm_year + 1900;
     if (th < 0) { y--; th += (int)(days(y + 1, 0) - days(y, 0)); } else if (th >= days(y + 1, 0) - days(y, 0)) { th -= (int)(days(y + 1, 0) - days(y, 0)); y++; }
@@ -378,17 +401,7 @@ size_t strftime(char *s, size_t cap, const char *fmt, const struct tm *t) {
         case 'y': snprintf(b, sizeof b, "%02d", y % 100); break;
         case 'Y': snprintf(b, sizeof b, "%d", y); break;
         case 'z': { long o = labs(t->tm_gmtoff) / 60; snprintf(b, sizeof b, "%c%02ld%02ld", t->tm_gmtoff < 0 ? '-' : '+', o / 60, o % 60); break; }
-        case 'Z': {
-            char z[16];
-            const char *e = getenv("TZ");
-            int off;
-            bool summer;
-            struct tm c = *t;
-            if (e && tz_offset(e + (*e == ':'), timegm(&c) - t->tm_gmtoff, &off, &summer, z)) strlcpy(b, z, sizeof b);
-            else if (!t->tm_gmtoff) strlcpy(b, "UTC", sizeof b);
-            else if (e) strlcpy(b, e + (*e == ':'), sizeof b);
-            else strlcpy(b, config_get("timezone", z, sizeof z) && isalpha(*z) ? z : "", sizeof b);
-        } break;
+        case 'Z': zone_name(t, b, sizeof b); break;
         case '%': b[0] = '%'; break;
         default: if (!*fmt) fmt--; break;
         }
@@ -400,6 +413,86 @@ size_t strftime(char *s, size_t cap, const char *fmt, const struct tm *t) {
     }
     if (n < cap) s[n] = 0;
     return n;
+}
+static bool number(const char **s, int most, int lo, int hi, int *out) {
+    int v = 0, n = 0;
+    while (isspace((unsigned char)**s)) ++*s;
+    for (; n < most && isdigit((unsigned char)**s); n++) v = v * 10 + *(*s)++ - '0';
+    if (!n || v < lo || v > hi) return false;
+    *out = v;
+    return true;
+}
+static bool name(const char **s, const char *const *names, int n, int *out) { /* whole or its first three letters */
+    for (int i = 0; i < n; i++) {
+        size_t l = strlen(names[i]);
+        if (strncasecmp(*s, names[i], l) && strncasecmp(*s, names[i], l = 3)) continue;
+        *s += l; *out = i;
+        return true;
+    }
+    return false;
+}
+char *strptime(const char *s, const char *fmt, struct tm *t) {
+    enum { DAY = 1, MONTH = 2, YEAR = 4, NTH = 8 };
+    int v, have = 0, century = -1, pm = -1, h12 = -1, short_year = -1;
+    for (; *fmt; fmt++) {
+        if (isspace((unsigned char)*fmt)) { while (isspace((unsigned char)*s)) s++; continue; }
+        if (*fmt != '%') { if (*s++ != *fmt) return NULL; continue; }
+        fmt++;
+        if (*fmt == 'E' || *fmt == 'O' || *fmt == '-') fmt++;
+        const char *sub = NULL;
+        switch (*fmt) {
+        case 'a': case 'A': if (!name(&s, day_names, 7, &t->tm_wday)) return NULL; break;
+        case 'b': case 'B': case 'h': if (!name(&s, month_names, 12, &t->tm_mon)) return NULL; have |= MONTH; break;
+        case 'c': sub = "%a %b %e %H:%M:%S %Y"; break;
+        case 'C': if (!number(&s, 2, 0, 99, &century)) return NULL; break;
+        case 'd': case 'e': if (!number(&s, 2, 1, 31, &t->tm_mday)) return NULL; have |= DAY; break;
+        case 'D': case 'x': sub = "%m/%d/%y"; break;
+        case 'F': sub = "%Y-%m-%d"; break;
+        case 'H': case 'k': if (!number(&s, 2, 0, 23, &t->tm_hour)) return NULL; h12 = -1; break;
+        case 'I': case 'l': if (!number(&s, 2, 1, 12, &h12)) return NULL; break;
+        case 'j': if (!number(&s, 3, 1, 366, &v)) return NULL; t->tm_yday = v - 1; have |= NTH; break;
+        case 'm': if (!number(&s, 2, 1, 12, &v)) return NULL; t->tm_mon = v - 1; have |= MONTH; break;
+        case 'M': if (!number(&s, 2, 0, 59, &t->tm_min)) return NULL; break;
+        case 'n': case 't': while (isspace((unsigned char)*s)) s++; break;
+        case 'p': case 'P': if (!strncasecmp(s, "am", 2)) pm = 0; else if (!strncasecmp(s, "pm", 2)) pm = 1; else return NULL; s += 2; break;
+        case 'r': sub = "%I:%M:%S %p"; break;
+        case 'R': sub = "%H:%M"; break;
+        case 's': { char *end; time_t at = strtol(s, &end, 10); if (end == s) return NULL; s = end; localtime_r(&at, t); have = 0; break; }
+        case 'S': if (!number(&s, 2, 0, 60, &t->tm_sec)) return NULL; break;
+        case 'T': case 'X': sub = "%H:%M:%S"; break;
+        case 'u': if (!number(&s, 1, 1, 7, &v)) return NULL; t->tm_wday = v % 7; break;
+        case 'w': if (!number(&s, 1, 0, 6, &t->tm_wday)) return NULL; break;
+        case 'U': case 'W': case 'V': case 'g': if (!number(&s, 2, 0, 99, &v)) return NULL; break; /* read, but not used, as elsewhere */
+        case 'G': if (!number(&s, 4, 0, 9999, &v)) return NULL; break;
+        case 'y': if (!number(&s, 2, 0, 99, &short_year)) return NULL; have |= YEAR; break;
+        case 'Y': { bool minus = *s == '-'; s += minus; if (!number(&s, 9, 0, 999999999, &v)) return NULL; t->tm_year = (minus ? -v : v) - 1900; short_year = -1; have |= YEAR; break; }
+        case 'z': {
+            while (isspace((unsigned char)*s)) s++;
+            if (*s == 'Z') { s++; t->tm_gmtoff = 0; break; }
+            int sign = *s == '-' ? -1 : 1, h, m = 0;
+            if ((*s != '+' && *s != '-') || !isdigit((unsigned char)s[1]) || !isdigit((unsigned char)s[2])) return NULL;
+            h = (s[1] - '0') * 10 + s[2] - '0'; s += 3;
+            const char *q = s + (*s == ':');
+            if (isdigit((unsigned char)q[0]) && isdigit((unsigned char)q[1])) { m = (q[0] - '0') * 10 + q[1] - '0'; s = q + 2; }
+            if (m > 59) return NULL;
+            t->tm_gmtoff = sign * (h * 3600L + m * 60);
+            break;
+        }
+        case 'Z': while (isalpha((unsigned char)*s)) s++; break;
+        case '%': if (*s++ != '%') return NULL; break;
+        default: return NULL;
+        }
+        if (sub) {
+            if (!(s = strptime(s, sub, t))) return NULL;
+            if (*fmt == 'r') h12 = pm = -1; else if (*fmt == 'c' || *fmt == 'D' || *fmt == 'x' || *fmt == 'F') { have |= DAY | MONTH | YEAR; short_year = century = -1; }
+        }
+    }
+    if (h12 >= 0) t->tm_hour = h12 % 12 + 12 * (pm == 1);
+    if (short_year >= 0) t->tm_year = century >= 0 ? century * 100 + short_year - 1900 : short_year + (short_year < 69 ? 100 : 0);
+    else if (century >= 0) t->tm_year = century * 100 + (t->tm_year + 1900) % 100 - 1900;
+    if ((have & (YEAR | NTH)) == (YEAR | NTH) && !(have & (MONTH | DAY))) { struct tm d = {.tm_year = t->tm_year, .tm_mday = t->tm_yday + 1}; timegm(&d); t->tm_mon = d.tm_mon; t->tm_mday = d.tm_mday; t->tm_wday = d.tm_wday; }
+    else if ((have & (YEAR | MONTH | DAY)) == (YEAR | MONTH | DAY)) { struct tm d = {.tm_year = t->tm_year, .tm_mon = t->tm_mon, .tm_mday = t->tm_mday}; timegm(&d); t->tm_wday = d.tm_wday; t->tm_yday = d.tm_yday; }
+    return (char *)s;
 }
 char *asctime(const struct tm *t) { static char s[64]; strftime(s, sizeof s, "%a %b %e %H:%M:%S %Y\n", t); return s; }
 char *ctime(const time_t *t) { return asctime(localtime(t)); }

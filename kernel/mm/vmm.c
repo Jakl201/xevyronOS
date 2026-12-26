@@ -194,26 +194,99 @@ static u64 pte_flags(u32 prot) {
     return (prot ? PTE_U : 0) | (prot & VMA_W ? PTE_W : 0) | (prot & VMA_X ? 0 : PTE_NX);
 }
 
-static struct vma *vma_find(struct vmspace *vs, u64 a) {
-    for (struct vma *v = vs->vmas; v && v->start <= a; v = v->next) if (a < v->end) return v;
-    return NULL;
+/* The mappings are a list in the order of their addresses, for walking along, and a tree of the same order, for finding: a program such as a browser has thousands, and changes them all the time.
+ * The tree is a treap: every mapping has a random rank, and nobody has a higher one than the mapping above it, which keeps it flat. Each also knows the largest gap in front of itself or
+ * one below it, so that a free place is found without looking at everything. */
+static void gap_up(struct vma *v) {
+    v->widest = v->gap;
+    if (v->left) v->widest = MAX(v->widest, v->left->widest);
+    if (v->right) v->widest = MAX(v->widest, v->right->widest);
+}
+static void tree_cut(struct vma *t, u64 at, struct vma **below, struct vma **rest) { /* below: what begins before at */
+    if (!t) { *below = *rest = NULL; return; }
+    if (t->start < at) { tree_cut(t->right, at, &t->right, rest); *below = t; }
+    else { tree_cut(t->left, at, below, &t->left); *rest = t; }
+    gap_up(t);
+}
+static struct vma *tree_join(struct vma *a, struct vma *b) {
+    if (!a || !b) return a ? a : b;
+    if (a->rank > b->rank) { a->right = tree_join(a->right, b); gap_up(a); return a; }
+    b->left = tree_join(a, b->left); gap_up(b); return b;
+}
+static void tree_refresh(struct vma *t, const struct vma *v) { /* its gap has changed */
+    if (t != v) tree_refresh(v->start < t->start ? t->left : t->right, v);
+    gap_up(t);
+}
+static struct vma *vma_before(struct vmspace *vs, u64 a) { /* the last one that begins there or before */
+    struct vma *r = NULL;
+    for (struct vma *t = vs->tree; t; ) if (t->start <= a) { r = t; t = t->right; } else t = t->left;
+    return r;
+}
+static struct vma *vma_find(struct vmspace *vs, u64 a) { struct vma *v = vma_before(vs, a); return v && a < v->end ? v : NULL; }
+static struct vma *vma_from(struct vmspace *vs, u64 a) { struct vma *v = vma_before(vs, a); return v && a < v->end ? v : v ? v->next : vs->vmas; } /* the first one that ends behind it */
+static void vma_gap(struct vmspace *vs, struct vma *v) { v->gap = v->start - (v->prev ? v->prev->end : 0); tree_refresh(vs->tree, v); }
+static void vma_attach(struct vmspace *vs, struct vma *v) {
+    struct vma *a, *b, *p = vma_before(vs, v->start);
+    v->prev = p;
+    v->next = p ? p->next : vs->vmas;
+    if (p) p->next = v; else vs->vmas = v;
+    v->left = v->right = NULL;
+    v->rank = random_u64();
+    v->widest = v->gap = 0;
+    tree_cut(vs->tree, v->start, &a, &b);
+    vs->tree = tree_join(tree_join(a, v), b);
+    vma_gap(vs, v);
+    if (v->next) { v->next->prev = v; vma_gap(vs, v->next); }
+}
+static void vma_detach(struct vmspace *vs, struct vma *v) {
+    struct vma *a, *b, *c, *n = v->next;
+    tree_cut(vs->tree, v->start, &a, &b);
+    tree_cut(b, v->start + 1, &b, &c);
+    vs->tree = tree_join(a, c);
+    if (v->prev) v->prev->next = n; else vs->vmas = n;
+    if (n) { n->prev = v->prev; vma_gap(vs, n); }
+}
+static struct vma *roomy(struct vma *t, u64 base, u64 gap) { /* the first one that begins such a gap behind another one that ends behind base */
+    if (!t || t->widest < gap) return NULL;
+    struct vma *v = t->start > base ? roomy(t->left, base, gap) : NULL;
+    if (v) return v;
+    return t->gap >= gap && t->prev && t->prev->end > base ? t : roomy(t->right, base, gap);
+}
+static u64 free_place(struct vmspace *vs, size_t size) { /* the first one, with a guard page between mappings */
+    u64 base = vs->mmap_base;
+    struct vma *v = vma_from(vs, base);
+    if (!v || v->start >= base + size + PAGE_SIZE) return base;
+    v = roomy(vs->tree, base, size + 2 * PAGE_SIZE);
+    return (v ? v->prev : vma_before(vs, USER_TOP))->end + PAGE_SIZE;
+}
+bool vm_sound(struct vmspace *vs) { /* for the self-tests */
+    u64 end = 0, n = 0;
+    for (struct vma *v = vs->vmas, *p = NULL; v; p = v, v = v->next, n++) {
+        u64 w = v->gap;
+        for (int i = 0; i < 2; i++) { struct vma *c = i ? v->right : v->left; if (c) { w = MAX(w, c->widest); if (c->rank > v->rank || (c->start < v->start) == i) return false; } }
+        if (v->start < end || v->end <= v->start || v->prev != p || v->gap != v->start - end || v->widest != w || vma_find(vs, v->start) != v || vma_find(vs, v->end - 1) != v) return false;
+        end = v->end;
+    }
+    return !vs->tree == !n;
+}
+
+const void *vm_what(struct vmspace *vs, u64 a, u64 *at) {
+    struct vma *v = vma_find(vs, a);
+    if (v && v->kind == VMA_SHM) { *at = a - v->start; return v->shm; }
+    if (v && v->kind == VMA_FILE && v->shared) { *at = v->page * PAGE_SIZE + (a - v->start); return v->map; }
+    *at = a;
+    return vs;
 }
 
 static struct vma *vma_insert(struct vmspace *vs, u64 addr, size_t size, u32 prot) {
     if (!size || size > USER_TOP || (addr & PAGE_MASK)) return NULL;
     size = ALIGN_UP(size, PAGE_SIZE);
-    struct vma **pp = &vs->vmas;
     if (addr) {
         if (addr < USER_BASE || addr + size > USER_TOP) return NULL;
-        while (*pp && (*pp)->end <= addr) pp = &(*pp)->next;
-        if (*pp && (*pp)->start < addr + size) return NULL;
+        struct vma *b = vma_before(vs, addr + size - 1);
+        if (b && b->end > addr) return NULL;
     } else {
-        addr = vs->mmap_base;
-        for (; *pp; pp = &(*pp)->next) {
-            if ((*pp)->end <= addr) continue;
-            if ((*pp)->start >= addr + size + PAGE_SIZE) break;
-            addr = (*pp)->end + PAGE_SIZE; /* leave a guard page between mappings */
-        }
+        addr = free_place(vs, size);
         if (addr + size > USER_TOP - (64ull << 20)) return NULL;
     }
     struct vma *v = kzalloc(sizeof *v);
@@ -223,8 +296,7 @@ static struct vma *vma_insert(struct vmspace *vs, u64 addr, size_t size, u32 pro
     v->prot = prot;
     v->max = VMA_R | VMA_W | VMA_X;
     v->vs = vs;
-    v->next = *pp;
-    *pp = v;
+    vma_attach(vs, v);
     return v;
 }
 
@@ -304,34 +376,36 @@ static int vma_split(struct vmspace *vs, u64 at) {
     *n = *v;
     n->start = v->end = at;
     n->page = v->page + (at - v->start) / PAGE_SIZE;
-    v->next = n;
+    vma_attach(vs, n);
     if (n->map) { n->map->refs++; v->mnext = n; }
     return 0;
 }
 /* The opposite, for all that touch this range: programs that change the protection a lot must not end up with thousands of pieces. */
 static void vma_join(struct vmspace *vs, u64 addr, u64 end) {
-    for (struct vma *v = vs->vmas, *n; v && v->start <= end; v = v->next)
+    for (struct vma *v = addr ? vma_before(vs, addr - 1) : NULL, *n; (v = v ? v : vs->vmas) && v->start <= end; v = v->next) {
         while ((n = v->next) && v->end == n->start && v->end >= addr && n->start <= end && v->kind == n->kind && v->prot == n->prot && v->max == n->max &&
-               (v->kind == VMA_ANON || (v->kind == VMA_FILE && v->map == n->map && v->shared == n->shared && n->page == v->page + (n->start - v->start) / PAGE_SIZE))) {
+               (v->kind == VMA_ANON || (v->kind == VMA_FILE && v->map == n->map && v->shared == n->shared && v->sealed == n->sealed && n->page == v->page + (n->start - v->start) / PAGE_SIZE))) {
+            vma_detach(vs, n);
             v->end = n->end;
-            v->next = n->next;
+            if (v->next) vma_gap(vs, v->next);
             if (n->map) { vma_unlink(n); n->map->refs--; } /* v has one as well */
             kfree(n);
         }
+        if (!v->next) break;
+    }
 }
 
 /* Take a range out of the list. Either all of it or, with an error, nothing. */
 static int vma_cut(struct vmspace *vs, u64 addr, u64 end, struct vma **dead) {
     int e;
     *dead = NULL;
-    for (struct vma *v = vs->vmas; v && v->start < end; v = v->next)
-        if (v->end > addr && v->kind != VMA_ANON && v->kind != VMA_FILE && (addr > v->start || end < v->end)) return -EINVAL; /* no partial unmap */
+    for (struct vma *v = vma_from(vs, addr); v && v->start < end; v = v->next)
+        if (v->kind != VMA_ANON && v->kind != VMA_FILE && (addr > v->start || end < v->end)) return -EINVAL; /* no partial unmap */
     if ((e = vma_split(vs, addr)) || (e = vma_split(vs, end))) return e;
-    struct vma **pp = &vs->vmas, **tail = dead;
-    while (*pp && (*pp)->end <= addr) pp = &(*pp)->next;
-    while (*pp && (*pp)->start < end) {
-        struct vma *v = *pp;
-        *pp = v->next;
+    struct vma **tail = dead;
+    for (struct vma *v = vma_from(vs, addr), *n; v && v->start < end; v = n) {
+        n = v->next;
+        vma_detach(vs, v);
         v->next = NULL;
         vma_release(vs, v, v->start, v->end);
         *tail = v;
@@ -437,23 +511,43 @@ static bool own_copy(struct vmspace *vs, u64 va, phys_t from, u32 prot) {
     vs->anon_pages++;
     return true;
 }
+bool vm_own(struct vmspace *vs, u64 a) { struct vma *v = vma_find(vs, a); return v && own_copy(vs, a & ~PAGE_MASK, vmm_lookup(vs->pml4, a) & PTE_ADDR, v->prot); }
+struct vma *vm_sealed(struct vmspace *vs, u64 a) { struct vma *v = vma_find(vs, a); return v && v->sealed ? v : NULL; }
+int vm_map_program(struct vmspace *vs, u64 addr, size_t size, u32 prot, struct filemap *m, u64 page, u64 end) {
+    struct vma *v = vma_insert(vs, addr, size, prot);
+    phys_t p;
+    if (!v) return -ENOMEM;
+    v->kind = VMA_FILE; v->map = m; v->page = page; v->sealed = true; v->mnext = m->vmas; m->vmas = v;
+    m->refs++;
+    if (!(end & PAGE_MASK)) return 0;
+    int e = filemap_page(m, page + (end - addr) / PAGE_SIZE, &p);
+    if (e) return e;
+    if (!own_copy(vs, end & ~PAGE_MASK, p, prot)) return -ENOMEM;
+    memset((u8 *)phys_to_virt(vmm_lookup(vs->pml4, end) & PTE_ADDR) + (end & PAGE_MASK), 0, PAGE_SIZE - (end & PAGE_MASK));
+    return 0;
+}
+static bool show(struct vmspace *vs, struct vma *v, u64 va, phys_t p, u64 n, bool own) { /* p: page n of the file, which belongs to va */
+    u64 fl = pte_flags(v->prot) & ~(v->shared ? 0 : PTE_W);
+    if (own) return own_copy(vs, va, p, v->prot);
+    if (!vmm_map(vs->pml4, va, p, fl)) return false;
+    for (u64 a = va + PAGE_SIZE; a < MIN(v->end, va + 16 * PAGE_SIZE); a += PAGE_SIZE) /* those that were read together with it */
+        if (n++, !vmm_lookup(vs->pml4, a) && (p = filemap_there(v->map, n))) vmm_map(vs->pml4, a, p, fl);
+    return true;
+}
 /* A page of a file. The disk may be slow: meanwhile other threads run, and nothing that was looked up before is certain any more. */
 static bool file_fault(struct vmspace *vs, struct vma *v, u64 va, u64 err) {
     struct filemap *m = v->map;
     u64 n = v->page + (va - v->start) / PAGE_SIZE, pte = vmm_lookup(vs->pml4, va);
     phys_t p;
     if (pte) return !v->shared && !(pte & PTE_OWN) && err & 2 && own_copy(vs, va, pte & PTE_ADDR, v->prot);
+    if (v->sealed && (p = filemap_there(m, n))) return show(vs, v, va, p, n, err & 2);
     if (!current || !current->proc || current->proc->vm != vs) return false; /* a debugger does not wait here for somebody else's file */
     m->refs++;
     int e = filemap_page(m, n, &p);
     v = vma_find(vs, va);
     bool ok = !e;
     if (ok && v && v->kind == VMA_FILE && v->map == m && v->page + (va - v->start) / PAGE_SIZE == n && !vmm_lookup(vs->pml4, va)) {
-        bool own = !v->shared && (err & 2 || v->prot & VMA_X);
-        u64 fl = pte_flags(v->prot) & ~(v->shared ? 0 : PTE_W);
-        ok = own ? own_copy(vs, va, p, v->prot) : vmm_map(vs->pml4, va, p, fl);
-        for (u64 a = va + PAGE_SIZE; ok && !own && a < MIN(v->end, va + 16 * PAGE_SIZE); a += PAGE_SIZE) /* those that were read together with it */
-            if (!vmm_lookup(vs->pml4, a) && (p = filemap_there(m, ++n))) vmm_map(vs->pml4, a, p, fl);
+        ok = show(vs, v, va, p, n, !v->shared && (err & 2 || (v->prot & VMA_X && !v->sealed)));
     } /* otherwise somebody was faster, or it is not there any more: the program tries again and finds out */
     filemap_put(m);
     return ok;
@@ -500,7 +594,7 @@ static void free_tables(u64 *t, int level) {
 void vmspace_destroy(struct vmspace *vs) {
     struct vma *all = vs->vmas;
     for (struct vma *v = all; v; v = v->next) vma_release(vs, v, v->start, v->end);
-    vs->vmas = NULL;
+    vs->vmas = vs->tree = NULL;
     vma_bury(all);
     free_tables(phys_to_virt(vs->pml4), 4);
     pmm_free(vs->pml4);

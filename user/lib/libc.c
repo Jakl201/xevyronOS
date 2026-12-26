@@ -3,6 +3,7 @@
 
 int main(int argc, char **argv);
 char **environ;
+const char *program_invocation_name = "";
 
 /* ---- thread-local variables ----
  * The compiler and the linker expect them right below the thread pointer; the linker script says where their first values are. */
@@ -45,7 +46,17 @@ void run_enders(void) { static bool done; if (done) return; done = true; for (u6
 static void starters(int argc, char **argv) {}
 void run_enders(void) {}
 #endif
-NORETURN void xev_main(int argc, char **argv) { tls_first(); environ = argv + argc + 1; starters(argc, argv); exit(main(argc, argv)); }
+u64 stack_top;
+NORETURN void xev_main(int argc, char **argv) {
+    tls_first();
+    environ = argv + argc + 1;
+    if (argc) program_invocation_name = argv[0];
+    const char *last = argc ? argv[argc - 1] : (char *)argv; /* the texts are the last thing on the stack */
+    for (char **e = environ; *e; e++) last = *e;
+    stack_top = ALIGN_UP((u64)last + strlen(last) + 1, PAGE_SIZE);
+    starters(argc, argv);
+    exit(main(argc, argv));
+}
 NORETURN void _exit(int code) { SC(exit, code); for (;;) {} }
 void (*at_exit)(void); /* the standard library has more to do, when it is used */
 NORETURN void exit(int code) { if (at_exit) at_exit(); run_enders(); flush(); _exit(code); }
@@ -200,7 +211,7 @@ char *strerror(int e) {
         {ESPIPE, "cannot seek"}, {EROFS, "read-only filesystem"}, {EPIPE, "broken pipe"}, {ENAMETOOLONG, "name too long"}, {ENOSYS, "not implemented"},
         {ENOTEMPTY, "directory not empty"}, {EMSGSIZE, "message too long"}, {EADDRINUSE, "address in use"}, {ENETDOWN, "network is down"},
         {ENETUNREACH, "network unreachable"}, {ECONNRESET, "connection reset"}, {ENOTCONN, "not connected"}, {ETIMEDOUT, "timed out"},
-        {ECONNREFUSED, "connection refused"}, {EHOSTUNREACH, "host unreachable"}, {EISCONN, "already connected"},
+        {ECONNREFUSED, "connection refused"}, {EHOSTUNREACH, "host unreachable"}, {EHOSTDOWN, "host is down"}, {EISCONN, "already connected"},
         {EDOM, "argument out of domain"}, {ERANGE, "result out of range"}, {EILSEQ, "invalid text"}, {ESRCH, "no such process"}, {EDEADLK, "it would wait forever"}, {ENOTSOCK, "not a socket"},
         {EOPNOTSUPP, "not supported"}, {EAFNOSUPPORT, "address family not supported"}, {EPROTONOSUPPORT, "protocol not supported"}, {ENOPROTOOPT, "option not supported"}, {EOVERFLOW, "value too large"},
         {ENXIO, "no such device or address"}, {ENFILE, "too many open files in the system"}, {ETXTBSY, "the program is running"}, {EMLINK, "too many links"}, {ENOLCK, "no locks left"}, {ELOOP, "too many links on the way"}, {ENOMSG, "no such message"}, {EIDRM, "the identifier is gone"}, {ENODATA, "no data"}, {ETIME, "the time is over"}, {EPROTO, "protocol error"}, {ETLS, "no agreement about the encryption"}, {ECERTISSUER, "the certificate is signed by nobody this computer trusts"}, {ECERTNAME, "the certificate belongs to another computer"}, {ECERTDATE, "the certificate is not valid at this time (is the clock right?)"}, {ECERTWEAK, "the certificate is not safe enough"}, {ECERTLIST, "the list of trusted authorities is missing"}, {EBADMSG, "bad message"},
@@ -369,9 +380,9 @@ static bool us_dst(i64 local) {
     return t.mon > 3 && t.mon < 11;
 }
 int timezone_offset(void) { bool summer; return timezone_offset_at(time_now(), &summer); }
-static bool zone_named(const char *v, i64 t, bool *summer, int *off) {
-    static const struct { const char *name; int min; bool us; } z[] = {{"GMT", 0, false}, {"CET", 60, false}, {"EET", 120, false}, {"EST", -300, true}, {"CST", -360, true}, {"MST", -420, true}, {"PST", -480, true}};
-    for (int i = 0; i < (int)ARRAY_LEN(z); i++) if (!strcmp(v, z[i].name)) { *summer = z[i].us ? us_dst(t + z[i].min * 60) : eu_dst(t); *off = (z[i].min + (*summer ? 60 : 0)) * 60; return true; }
+bool zone_named(const char *v, i64 t, bool *summer, int *off, const char **name) { /* with name: only what it is called, *summer says when */
+    static const struct { const char *name, *in_summer; int min; bool us; } z[] = {{"GMT", "BST", 0, false}, {"CET", "CEST", 60, false}, {"EET", "EEST", 120, false}, {"EST", "EDT", -300, true}, {"CST", "CDT", -360, true}, {"MST", "MDT", -420, true}, {"PST", "PDT", -480, true}};
+    for (int i = 0; i < (int)ARRAY_LEN(z); i++) if (!strcmp(v, z[i].name)) { if (name) { *name = *summer ? z[i].in_summer : z[i].name; return true; } *summer = z[i].us ? us_dst(t + z[i].min * 60) : eu_dst(t); *off = (z[i].min + (*summer ? 60 : 0)) * 60; return true; }
     return false;
 }
 static int zone_of_settings(i64 t, bool *summer) { /* a number of minutes, or the name of a zone with summer time */
@@ -379,7 +390,7 @@ static int zone_of_settings(i64 t, bool *summer) { /* a number of minutes, or th
     int off;
     *summer = false;
     if (!config_get("timezone", v, sizeof v)) return 0;
-    return zone_named(v, t, summer, &off) ? off : atoi(v) * 60;
+    return zone_named(v, t, summer, &off, NULL) ? off : atoi(v) * 60;
 }
 int timezone_offset_at(i64 t, bool *summer) { /* TZ goes before the settings: one of the names above, or what POSIX describes */
     const char *e = getenv("TZ");
@@ -387,7 +398,7 @@ int timezone_offset_at(i64 t, bool *summer) { /* TZ goes before the settings: on
     if (!e) return zone_of_settings(t, summer);
     *summer = false;
     if (*e == ':') e++;
-    if (!zone_named(e, t, summer, &off)) tz_offset(e, t, &off, summer, NULL);
+    if (!zone_named(e, t, summer, &off, NULL)) tz_offset(e, t, &off, summer, NULL);
     return off;
 }
 

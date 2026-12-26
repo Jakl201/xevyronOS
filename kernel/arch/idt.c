@@ -66,6 +66,7 @@ static void exception(struct regs *r) {
         }
         if (from_user(r)) {
             if (current->proc->tracer) { proc_stop_here(r, DBG_FAULT, 14, addr); return; }
+            if (fault_deliver(r, addr)) return;
             crash_record(r, addr);
             klog("%s[%d]: segfault at %p rip %p err %lx\n", current->proc->name, current->proc->pid, (void *)addr, (void *)r->rip, r->err);
             proc_kill_current(139);
@@ -75,9 +76,10 @@ static void exception(struct regs *r) {
     } else if (from_user(r)) {
         if (r->vec == 1 && !current->step && !current->proc->tracer) { r->rflags &= ~0x100ull; return; } /* it has set the flag itself */
         if (current->proc->tracer) { proc_stop_here(r, r->vec == 3 ? DBG_BREAKPOINT : r->vec == 1 ? DBG_STEPPED : DBG_FAULT, (int)r->vec, r->rip); return; }
+        if (fault_deliver(r, 0)) return;
         crash_record(r, 0);
         klog("%s[%d]: %s at rip %p err %lx\n", current->proc->name, current->proc->pid, name, (void *)r->rip, r->err);
-        proc_kill_current(128 + (int)r->vec);
+        proc_kill_current(128 + (r->vec == 6 ? 4 : r->vec == 0 || r->vec == 16 || r->vec == 19 ? 8 : r->vec == 1 || r->vec == 3 ? 5 : r->vec == 17 ? 7 : 11)); /* as SIGILL, SIGFPE, SIGTRAP, SIGBUS, SIGSEGV */
         return;
     }
     panic_regs(name, r);

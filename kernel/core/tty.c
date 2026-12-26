@@ -63,7 +63,8 @@ static void pipe_release(struct file *f) {
     poll_notify();
     if (!p->rd_open && !p->wr_open) { kfree(p->r.buf); kfree(p); }
 }
-static const struct file_ops pipe_ops = {pipe_read, pipe_write, pipe_poll, pipe_release};
+static i64 pipe_ready(struct file *f) { return ring_used(&((struct pipe *)f->priv)->r); }
+static const struct file_ops pipe_ops = {pipe_read, pipe_write, pipe_poll, pipe_release, .ready = pipe_ready};
 
 int pipe_create(struct file **r, struct file **w) {
     struct pipe *p = kzalloc(sizeof *p);
@@ -177,8 +178,10 @@ static void slave_release(struct file *f) {
     poll_notify();
     if (t->hangup) tty_free(t);
 }
-static const struct file_ops slave_ops = {tty_read, tty_write, tty_poll, slave_release};
-static const struct file_ops console_ops = {tty_read, tty_write, tty_poll, NULL};
+static i64 tty_ready(struct file *f) { return ring_used(&((struct tty *)f->priv)->in); }
+static i64 master_ready(struct file *f) { return ring_used(&((struct tty *)f->priv)->out); }
+static const struct file_ops slave_ops = {tty_read, tty_write, tty_poll, slave_release, .ready = tty_ready};
+static const struct file_ops console_ops = {tty_read, tty_write, tty_poll, NULL, .ready = tty_ready};
 
 static ssize_t master_read(struct file *f, void *buf, size_t n) {
     struct tty *t = f->priv;
@@ -210,7 +213,7 @@ static void master_release(struct file *f) {
     poll_notify();
     if (!t->slave_open) tty_free(t);
 }
-static const struct file_ops master_ops = {master_read, master_write, master_poll, master_release};
+static const struct file_ops master_ops = {master_read, master_write, master_poll, master_release, .ready = master_ready};
 
 static struct tty *tty_new(void) {
     struct tty *t = kzalloc(sizeof *t);
@@ -246,6 +249,7 @@ void tty_set_foreground(struct file *f, int pid) {
 }
 int tty_ctl(struct file *f, int op, u64 arg) {
     struct tty *t = tty_of(f);
+    struct proc *p = NULL;
     if (!t) return -ENOTTY;
     switch (op) {
     case TTY_GETMODE: return t->mode;
@@ -258,7 +262,9 @@ int tty_ctl(struct file *f, int op, u64 arg) {
     }
     case TTY_GETSIZE: return t->cols << 16 | t->rows;
     case TTY_SETSIZE: t->cols = (int)(arg >> 16) & 0x7FFF; t->rows = (int)arg & 0xFFFF; return 0;
-    case TTY_SETFG:
+    case TTY_SETFG: /* whoever is named here ends with ^C and with the terminal: only somebody the caller could end as well */
+        if (arg && (arg >> 31 || !(p = proc_find((int)arg)) || p->zombie)) return -ENOENT;
+        if (arg && !proc_may_control(p)) return -EPERM;
         memset(t->jobs, 0, sizeof t->jobs);
         if (arg) t->jobs[0] = (int)arg;
         return 0;

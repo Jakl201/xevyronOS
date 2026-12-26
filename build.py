@@ -78,10 +78,10 @@ class Build:
         if self.stale(out, deps):
             self.run(cmd); self.rebuilt += 1
 
-def test_image(path, people=({},), **conf):
-    """A new disk image from what has been built, with neutral settings and without any user data. people: the accounts, see mkimage.person"""
+def test_image(path, people=({},), mb=256, **conf):
+    """A new disk image from what has been built, with neutral settings and without any user data. people: the accounts, see mkimage.person. mb: small, because the tests make dozens"""
     import mkimage
-    mkimage.build(OUT, OUT + "/loader.efi", OUT + "/kernel.elf", OUT + "/root", fresh=True, image=path, people=people, conf={"keymap": "us", "timezone": "0", "theme": "dark", "timesync": "off", **(conf or {"autologin": "user", "sudo": "nopassword"})})
+    mkimage.build(OUT, OUT + "/loader.efi", OUT + "/kernel.elf", OUT + "/root", fresh=True, image=path, people=people, mb=mb, conf={"keymap": "us", "timezone": "0", "theme": "dark", "timesync": "off", **(conf or {"autologin": "user", "sudo": "nopassword"})})
 
 def live_iso(path, conf=None, words=None):
     """The live system as an ISO image. conf: settings for it, instead of those of this computer. words: for boot.cfg"""

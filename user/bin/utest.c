@@ -19,8 +19,8 @@ static void t_isolation(void) {
     CHECK(run("kernel") == 139);    /* kernel memory read */
     CHECK(run("text") == 139);      /* write to own code */
     CHECK(run("nx") == 139);        /* execute data */
-    CHECK(run("priv") == 141);      /* privileged instruction: vector 13 */
-    CHECK(run("div") == 128);       /* divide error: vector 0 */
+    CHECK(run("priv") == 139);      /* privileged instruction */
+    CHECK(run("div") == 136);       /* divide error: 128 + SIGFPE */
     CHECK(run("stack") == 139);     /* runaway recursion hits the guard page */
     CHECK(run("exit7") == 7);
 }
@@ -133,6 +133,15 @@ static int next_msg(int fd, struct msg *m, u64 ms) { /* but not that some other 
     int e;
     while (!(e = port_recv(fd, m, ms)) && m->type == MSG_PROC_EXIT);
     return e;
+}
+static void t_terminal(void) { /* whoever is in front of a terminal ends with it, so nobody may put somebody else's process there */
+    int m[2], st = 0, none[3] = {-1, -1, -1};
+    CHECK(!SC(openpty, m) && ttyctl(m[1], TTY_SETFG, 0x7FFFFFF0) == -ENOENT && ttyctl(m[1], TTY_SETFG, 1ul << 32 | 1) == -ENOENT);
+    if (!root()) for (int i = 0; i < 2; i++) CHECK(ttyctl(m[i], TTY_SETFG, 1) == -EPERM);
+    char *v[] = {"/bin/sleep", "20", NULL};
+    int pid = spawn(v[0], v, none, 0);
+    CHECK(pid > 0 && !ttyctl(m[1], TTY_SETFG, pid) && !close(m[0]) && waitpid(pid, &st, 0) == pid && st == 129);
+    close(m[1]);
 }
 static void t_ipc(void) {
     int p[2];
@@ -411,7 +420,7 @@ int main(int argc, char **argv) {
     }
     static const struct { const char *n; void (*f)(void); } t[] = {
         {"isolation", t_isolation}, {"syscalls", t_syscalls}, {"limits", t_limits}, {"memory", t_memory}, {"files", t_files}, {"disks", t_disks},
-        {"ipc", t_ipc}, {"threads", t_threads}, {"scheduler", t_sched}, {"cores", t_cores}, {"math", t_math},
+        {"ipc", t_ipc}, {"terminal", t_terminal}, {"threads", t_threads}, {"scheduler", t_sched}, {"cores", t_cores}, {"math", t_math},
     };
     for (u32 i = 0; i < ARRAY_LEN(t); i++) { int f = fails; t[i].f(); printf("utest: %-10s %s\n", t[i].n, f == fails ? "ok" : "FAILED"); }
     printf("utest: %s (%d checks, %d failed)\n", fails ? "FAIL" : "PASS", checks, fails);

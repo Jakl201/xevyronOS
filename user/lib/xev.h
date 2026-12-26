@@ -6,7 +6,7 @@
 #define XEV_H
 #include <xevyron/abi.h>
 #include <xevyron/string.h>
-#define XEV_VERSION_NUMBER 13                               /* 0.13: 1000 for each whole, 1 for each step behind the point. build.py compares it with XEV_VERSION */
+#define XEV_VERSION_NUMBER 17                               /* 0.17: 1000 for each whole, 1 for each step behind the point. build.py compares it with XEV_VERSION */
 
 /* ---- raw system calls ---- */
 #ifdef XEV_MODEL /* the program runs on the computer it was compiled on, and the tests play the kernel: tools/hwmodel/program.c */
@@ -111,7 +111,8 @@ static inline void random_get(void *p, size_t n) { SC(random, p, n); }       /* 
 
 /* Thread-local variables. Every thread has its own ones right below the address in the register FS, where a struct tcb is. thread_start() and
  * pthread_create() take care of that; who calls SYS_thread_create directly has to do it, or must not use the library in that thread. */
-struct tcb { struct tcb *self; void *thread; u64 spare[6]; };
+struct tcb { struct tcb *self; void *thread; u64 spare[6]; }; /* spare: user/lib/signal.c */
+extern u64 stack_top;                                        /* where the stack of the first thread ends; it has USER_STACK_SIZE */
 size_t tls_room(void);                                       /* how much of the memory of a thread is needed for them, in whole pages */
 struct tcb *tls_tp(void *end);                               /* where the struct is, if this memory ends here */
 void *tls_init(struct tcb *tp);                              /* fills them in; the memory has to be zero. -> what is below is free */
@@ -171,6 +172,7 @@ void sort(void *base, size_t n, size_t sz, int (*cmp)(const void *, const void *
 struct date { int year, mon, day, hour, min, sec, wday; };
 void time_split(i64 t, struct date *out);
 int  timezone_offset_at(i64 t, bool *summer);
+bool zone_named(const char *v, i64 t, bool *summer, int *off, const char **name); /* one of the zones that the system knows by name; false: it is none */
 int  timezone_offset(void);                                  /* seconds, from /etc/xevyron.conf or from TZ */
 bool tz_offset(const char *tz, i64 t, int *off, bool *summer, char name[16]); /* a zone as POSIX writes it, like CET-1CEST,M3.5.0,M10.5.0/3; false: it is none */
 void clock_apply(void);                                      /* after a change of "timezone" or "clock" (utc or local) */
@@ -214,6 +216,7 @@ int  wav_read(const struct wav *w, double *at, i16 (*out)[2], int n, int percent
 
 /* ---- networking ---- */
 int  net_resolve(const char *host, u32 *ip);                 /* dotted quad or DNS */
+int  net_name(u32 ip, char *out, size_t n);                  /* and back: what the name server says who that is */
 int  tcp_connect(const char *host, u16 port);                /* socket or -errno */
 void ip_str(char *out, u32 ip);
 bool ip_parse(const char *s, u32 *ip);

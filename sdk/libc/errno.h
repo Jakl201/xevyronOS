@@ -5,6 +5,7 @@ extern "C" {
 #endif
 int *__errno(void); /* each thread has its own */
 #define errno (*__errno())
+extern const char *program_invocation_name; /* argv[0], for libraries */
 #define __ELASTERROR 255 /* for libc++: there are none above */
 #ifdef __cplusplus
 }

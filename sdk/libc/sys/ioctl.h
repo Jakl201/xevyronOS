@@ -4,6 +4,7 @@
 extern "C" {
 #endif
 #define TIOCGWINSZ 0x5413
+#define FIONREAD 0x541B /* int: how many bytes can be read at once; of a socket for messages, of the next one */
 #define FIONBIO 0x5421
 struct winsize { unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel; };
 int ioctl(int fd, unsigned long what, ...);

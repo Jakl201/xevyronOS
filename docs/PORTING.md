@@ -8,28 +8,34 @@ The library follows standard C and a part of POSIX. The headers are in `/sys/sdk
 
 | Area | Headers |
 |---|---|
+| Text, messages | `regex syslog` |
+| People, network cards | `pwd grp net/if ifaddrs` |
 | Standard C | `assert ctype errno fenv float inttypes limits locale math setjmp signal stdint stdio stdlib string time uchar wchar wctype` |
-| Files | `dirent fcntl libgen poll unistd sys/ioctl sys/select sys/stat sys/statvfs sys/types sys/time` |
-| Processes and threads | `pthread sched spawn sys/wait` |
-| Memory | `sys/mman` |
+| Files | `dirent fcntl libgen poll unistd sys/file sys/ioctl sys/select sys/stat sys/statvfs sys/types sys/time` |
+| Processes and threads | `pthread sched semaphore spawn ucontext sys/wait` |
+| Memory, limits, the system | `malloc sys/mman sys/resource sys/utsname` |
 | Terminal, language, sound | `termios langinfo sys/soundcard` |
 | C++, with `tools/xevcc.py` only | all of standard C++23 that libc++ 23 has, see [C++](#c) |
+| Rust, with `tools/xevrust.py` only | the standard library of Rust 1.103, see [Rust](#rust) |
 | Network and local sockets | `sys/socket sys/un sys/uio netinet/in netinet/tcp arpa/inet netdb` |
 
-`printf`, `strtod` and the mathematics are complete and tested against an exact calculation (`tools/hwmodel/numbers_model.py`). The whole surface is tested by `tools/xcc/posix.c`, memory and local sockets by `tools/xcc/mapping.c`, wide characters and what else came with version 0.11 by `tools/xcc/wide.c`, time zones and Bessel functions by `tools/xcc/zones.c`.
+`printf`, `strtod` and the mathematics are complete and tested against an exact calculation (`tools/hwmodel/numbers_model.py`). The whole surface is tested by `tools/xcc/posix.c`, memory and local sockets by `tools/xcc/mapping.c`, wide characters and what else came with version 0.11 by `tools/xcc/wide.c`, time zones and Bessel functions by `tools/xcc/zones.c`, names of sockets, waiting with an end, semaphores and many threads by `tools/xcc/sockets.c`, handlers for faults by `tools/xcc/faults.c`, what programs hand each other and locks on files by `tools/xcc/sharing.c`, regular expressions by `tools/xcc/patterns.c`.
 
 These things are different:
 
 | | |
 |---|---|
 | `fork` | returns `ENOSYS`. Use `posix_spawn`, `system` or `popen`. `execv` starts the program, waits for it and ends with its result. |
-| Signals | `raise` and handlers for it inside one program. `kill` and `^C` end a program; there are no handlers for that, no `SIGCHLD`, no `alarm`. |
+| Signals | `raise`, and handlers for it and for the program's own faults (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP`), with `sigaction`, `sigaltstack` and the registers in `ucontext_t`. `kill` and `^C` end a program; there are no handlers for that, no `SIGCHLD`, no `alarm`. |
 | Links | there are neither symbolic nor hard ones; `link` and `symlink` fail |
 | `mmap`, `mprotect` | Memory is never writable and executable at the same time (`EACCES`); write first, then change it with `mprotect`. Shared memory is never executable. An application needs the permission `code` for `PROT_EXEC`. |
-| Shared libraries | do not exist, and so there is no `dlopen`. Programs are linked statically for a fixed address. |
+| Shared libraries | do not exist. `dlopen` in `<dlfcn.h>` always fails, and `dlerror` says why. Programs are linked statically for a fixed address. |
 | Characters | Text is UTF-8 everywhere, also in the locale "C", the only one `setlocale` knows. `wchar_t` has 32 bits. `iconv` is missing. |
 | `long double` | is the same as `double`, 64 bits. This is allowed, but other systems on these processors have 80. |
 | Special files | no `mkfifo`; `pipe` works |
+| Descriptors for a new program | It gets 0, 1, 2 and what `posix_spawn_file_actions_adddup2` names. On other systems it gets everything that is not marked with `FD_CLOEXEC`; here every new descriptor has this mark, and `fcntl(fd, F_SETFD, 0)` takes it away. |
+| Locks for files | whole files with `flock`, parts of them with `fcntl(fd, F_SETLK, …)`. The two do not know of each other. |
+| Regular expressions | `regcomp` finds the longest match, as POSIX says, and never takes much longer for a difficult pattern. `\1` in a pattern is refused (`REG_ESUBREG`). |
 | Time zones | `TZ` takes the notation of POSIX (`CET-1CEST,M3.5.0,M10.5.0/3`). There is no database of places, so `Europe/Berlin` counts as UTC. Without `TZ` the zone is the one of the settings. |
 | Sound | `/dev/audio` takes 48,000 frames per second, 16 bit, two channels. `ioctl(fd, SNDCTL_DSP_GETODELAY, &bytes)` tells what has not been played yet. |
 | AVX | The kernel keeps the registers of SSE only, so programs find no AVX. |
@@ -82,6 +88,30 @@ The library is libc++ of LLVM 23 with libc++abi and libunwind, unchanged. Withou
 | Memory | is given only when it is used for the first time. A program that uses more than there is ends with a segmentation fault and not with `std::bad_alloc`. |
 | Windows | `gui.h` and `xev.h` are headers for C. Put the window into a file in C and call it through `extern "C"`. |
 
+### Rust
+
+`tools/xevrust.py` calls the rustc and cargo of [rustup](https://rustup.rs) with a target for Xevyron OS, `x86_64-unknown-xevyron`. It needs one certain version, because the standard library is changed for it:
+
+```powershell
+rustup toolchain install nightly-2026-12-24 --profile minimal --component rust-src
+python build.py
+python tools/xevrust.py -o hello hello.rs
+python tools/xevrust.py cargo build --release
+```
+
+The first call makes the standard library, in about half a minute. A package needs no change for this; the program is in `target/x86_64-unknown-xevyron/release`. If it contains C or C++, `tools/xevcc.py` compiles that.
+
+In a program `cfg(target_os = "xevyron")` and `cfg(unix)` are true. Many crates know the systems they run on by name and have to learn this one, above all those that call the system directly.
+
+| Different from other systems | |
+|---|---|
+| Processes | `Command` works, also with `current_dir`. `pre_exec`, `uid`, `gid`, `groups`, `process_group` and `setsid` are refused with `Unsupported`, because there is no `fork`. `exec` starts the program, waits for it and ends with its result. |
+| Files | no links and no `File::lock`. Times are kept in seconds. `canonicalize` goes by the text of a path. |
+| Network | IPv4 only; no `set_ttl`, no `set_linger` |
+| `UnixDatagram` | in pairs only |
+| `dylib`, `cdylib`, procedural macros | Libraries become part of the program. Procedural macros run on the other computer and work as usual. |
+| Too deep a recursion | ends the program with a segmentation fault, without the message other systems give |
+
 ## Steps for a port
 
 1. Compile one source file and look which headers are missing.
@@ -130,7 +160,7 @@ What they need, and whether it is there:
 |---|---|---|---|---|
 | C library, threads, sockets | yes | yes | yes | present, with the gaps above |
 | C++ with exceptions and its library | yes | some | yes | present |
-| Rust | no | no | yes | missing |
+| Rust | no | no | yes | present, with a patched standard library |
 | Thread-local variables | yes | yes | yes | present |
 | Files in memory (`mmap`), changing protection (`mprotect`) | yes | yes | yes | present |
 | Code generated while running | no | no | for fast scripts | present, with the permission `code` |
@@ -140,7 +170,7 @@ What they need, and whether it is there:
 | Decoders | FFmpeg and others | PNG, JPEG, TIFF and others | brings its own | FFmpeg for films and music, PNG, JPEG, BMP |
 | Encryption | for https | no | brings its own | present, for clients |
 | Several processor cores | useful | useful | nearly necessary | programs and threads use all of them |
-| Size of the volume and number of files | some 100 MB | some 100 MB | some 100 MB | 256 MB in the image for QEMU, 32,768 files |
+| Size of the volume and number of files | some 100 MB | some 100 MB | some 100 MB | 1 GB in the image for QEMU, 32,768 files |
 
 Even with all of that they would be compiled on another computer: their build needs Python, Meson or `mach`, CMake and several gigabytes of memory.
 
@@ -153,6 +183,135 @@ Each step is useful by itself, and each can be tested.
 3. **C++** – done in version 0.11: `libunwind`, `libc++abi` and `libc++` from LLVM, without a change in their sources, and what they needed in the C library: wide characters, exact condition variables, files in memory, times of files.
 4. **FFmpeg** – done in version 0.12, without a change in its sources, and with it the player Cinema. After it **VLC** without Qt is possible: its core `libvlc`, plugins linked in, an output module for sound (`/dev/audio`) and one for pictures (a window of `gui.h`). This is the nearest of the three.
 5. **GLib, Cairo, Pango, GTK** with a back end for the window system: the way to **GIMP**. GTK expects one back end per system, a clear but large task.
-6. **TLS** – done in version 0.13 with Mbed TLS. **Rust with a target for Xevyron OS** is still missing: the way to **Firefox**. Projects of this size need a team for years; it has been done on other young systems with smaller browsers first.
+6. **TLS** – done in version 0.13 with Mbed TLS. **Rust with a target for Xevyron OS** – done in version 0.14: the way to **Firefox**.
+
+### From here to Firefox
+
+The languages, the kernel, the engine for scripts, the layer over the system and the encryption are ready for it. These are parts of Firefox itself:
+
+1. **SpiderMonkey**, its engine for scripts, as a program for the Terminal – done in version 0.15, see [below](#spidermonkey).
+2. **NSPR**, the layer over the system – done in version 0.16, see [below](#nspr). **NSS**, the library for encryption and certificates – done in version 0.17, see [below](#nss).
+3. **The large library** is being worked on. It contains nearly everything else. Firefox loads it as a shared one; here it is linked in. With its own files beside it, it loads pages from the web and draws them, without a window, see [below](#the-large-library).
+4. **A connection to the window system**: windows, keys, mouse, clipboard, typefaces, sound. Firefox expects one for each system. Pictures would be drawn by the processor, because there is no 3D acceleration.
+5. **Larger volumes**, and several processes with permissions of their own.
+
+Projects of this size need a team for years; it has been done on other young systems with smaller browsers first.
 
 What makes these ports hard is not the window system but the hundred libraries below them. For this reason the C library, the package format and the permissions came first.
+
+### SpiderMonkey
+
+`js` is the program with which Mozilla tests its engine: it runs a script, without a page or a window. It has everything Firefox has for scripts: the interpreters, both compilers, WebAssembly with SIMD, workers, languages and time zones, dates with `Temporal`.
+
+```powershell
+python tools/mozilla.py --unpack firefox-153.9.0esr.source.tar.xz
+python tools/mozilla.py
+```
+
+The archive comes from Mozilla's server; address and checksum are in `third_party/config/mozilla/version.txt`. `configure` and `mach` of Mozilla are not used, because they do not know this system. Their files `moz.build` are Python and are carried out as they are. Copy the program `js` to a stick or into an image and call it in the Terminal: `js file.js`. It needs memory: a machine with 1 GB is enough for small scripts.
+
+What the port has shown, for others that generate code or manage memory themselves:
+
+- **Memory is never writable and executable at once.** The engine knows this rule from other systems and changes the protection back and forth. Where a port has a switch for it, it belongs on.
+- **Faults are part of the plan.** WebAssembly does not check addresses; it reserves 4 GB and more and lets the processor find out. The handler gets the registers in `ucontext_t` and changes the address at which it goes on.
+- **Ask for AVX the right way.** The processor has it, the system does not keep its registers. `CPUID` says so in the bit `OSXSAVE`. The engine looked at it for AVX, but not for FMA.
+
+Mozilla's own tests run inside Xevyron OS with `python tools/mozilla_tests.py`; the results are in `DEVELOPMENT_LOG.md`.
+
+### NSPR
+
+NSPR gives Firefox and NSS files, threads, locks, connections and other programs under names that are the same on every system.
+
+```powershell
+python tools/mozilla.py --nspr
+python tools/mozilla_tests.py nspr
+```
+
+This makes the libraries `libnspr4.a`, `libplc4.a` and `libplds4.a` and 163 test programs. With `--debug` both work with NSPR's own assertions. What does not exist here:
+
+| | |
+|---|---|
+| `PR_LoadLibrary` and what belongs to it | There are no shared libraries. It fails with an error; what is linked in can be registered with `PR_LoadStaticLibrary`. |
+| `PR_SuspendAll` | Threads cannot be stopped from outside. The program ends with a message. |
+| `PR_CreateProcess` | uses `posix_spawn`. The new program gets the descriptors that `PR_SetFDInheritable` or `PR_ProcessAttrSetInheritableFD` have named, no others. |
+| Options of sockets | no time to live, type of service, multicast or size of segments |
+| IPv6 | missing in the system |
+
+### NSS
+
+NSS makes the encrypted connections of Firefox, checks certificates, and keeps keys and passwords in a database.
+
+```powershell
+python tools/mozilla.py --nss
+python tools/mozilla_tests.py nss
+```
+
+This makes 30 libraries and 73 programs, among them `certutil`, `pk12util`, `tstclnt` and `selfserv`. With `--debug` both work with NSS's own assertions. NSS describes its parts for the tool gyp, which is in Mozilla's archive; `tools/mozilla.py` reads these files with it.
+
+NSS usually is a handful of shared libraries that load each other while the program runs. It can also be linked as a whole, and Mozilla does so for some systems. What a program then needs has to be known before:
+
+| | |
+|---|---|
+| The encryption itself (`softoken`, `freebl`) | is part of each program |
+| Mozilla's list of authorities (`nssckbi`) | is linked into the programs that ask for it and found under its usual name `libnssckbi.so` |
+| Modules of others, for smart cards for example | cannot be loaded; adding one ends with an error |
+| Mode for FIPS 140 | missing: it checks the files of its own libraries, and there are none |
+| AVX, AVX2 | not used, because the system does not keep the registers. The processor's instructions for AES, SHA-256 and carry-less multiplication are used. |
+| The database | is SQLite, which comes with NSS, without its extensions. It uses the locks on parts of files. |
+
+### The large library
+
+**Firefox cannot be used as a browser yet, because it has no window.** Everything behind the window works: it starts with its helper processes, loads pages with `https`, runs their scripts and draws them. A picture of a page is what one can get out of it:
+
+```
+firefox --headless --screenshot /home/page.png --window-size 1100,800 https://de.wikipedia.org/wiki/Betriebssystem
+```
+
+The state of 2026-12-26 with Firefox 153.9 ESR:
+
+```powershell
+python tools/mozilla_large.py describe
+python tools/mozilla_large.py generate
+python tools/mozilla_large.py check
+python tools/mozilla_large.py rust
+python tools/mozilla_large.py build
+python tools/mozilla_large.py pack
+```
+
+`describe` reads Mozilla's descriptions with Mozilla's own reader and our answers to the questions of `configure`. `generate` runs the scripts that make sources: 748 descriptions of interfaces in XPIDL, 250 in IPDL, those in WebIDL, and some 450 other jobs. It needs the program `cbindgen`, which makes 46 headers for C++ from sources in Rust and is not in Mozilla's archive: `cargo install cbindgen --version 0.29.4 --locked`. `check` lets the compiler read every file without making anything, `rust` does the same with the packages in Rust. `build` compiles all of it and links it to `firefox/large/dist/bin/firefox` in the folder for build products; with `--only-link` it takes what is there. `pack` lets Mozilla's own packer put pages, scripts, settings and texts (English) into two files `omni.ja`, and makes `firefox/large/dist/firefox`: 16 files, 215 MB. This folder is what belongs on a computer; it is not part of the system and in no package. With one small page Firefox and its helpers use about 510 MB of memory; the checks also pass in a machine with 768 MB. Itself and a new profile take about 260 MB on the drive. `python tools/test.py firefox` tries it in the system: its options, a picture of a page, and `tools/firefox.html`, a page that checks scripts, WebAssembly, workers, databases, pictures, sounds and films from inside.
+
+| | right | of | what stops the others |
+|---|---|---|---|
+| C, C++ and assembler | 2,954 | 2,954 | |
+| Packages in Rust | 566 | 566 | |
+| Names when linking | all | | none is missing, none is there twice |
+
+A file here is what the compiler gets at once, often 16 sources; the library itself is 2,754 files from 9,121 sources, the others are the program around it and the decoders. The first count, on the same day, was 1,932 of 2,734 files and 478 of 569 packages.
+
+What the system does in its own way:
+
+- **Processes.** Firefox starts its other processes with `posix_spawn` (`process_util_xevyron.cc`). No signal says that one of them has ended; while Firefox expects that, a thread looks 20 times in a second.
+- **Memory for two processes** is made with `memfd_create`. A process that may only read gets a descriptor from `fcntl(fd, F_DUPFD_RDONLY, 0)`, a command that only this system has. There are no seals.
+- **HTTP/3** sends and receives one packet at a time and does not see marks for congestion (ECN), because sockets here do not have these options.
+- **Shaders** are not optimized while building: there is no 3D acceleration that would use them.
+- **The lock for several processes** (`CrossProcessMutex`) is left out, as on NetBSD and OpenBSD.
+- **The connection to the system**, `widget/xevyron`, has no windows yet. Firefox always runs as with `--headless`, and Mozilla's `widget/headless` does the work of a window, the clipboard and the sounds; the clipboard is then one of Firefox alone. Of its own it has the loop of the main thread, which sleeps in `poll` on a pipe; the look, with light or dark and the accent color from the settings of the user; and the answer that there is no graphics card. There are no dialogs for files and colors, no dragging and no printing.
+- **Typefaces.** The system has its own in a format that nobody else reads, so `tools/truefont.py` writes them as TrueType files, and Firefox brings these along in its folder `fonts`: Xevyron Sans in five weights and Xevyron Mono in two. It also looks in `/sys/fonts` and in the folder `fonts` of the profile. `gfxXevyronPlatform` and the list of typefaces that Android uses do the rest with FreeType, HarfBuzz and Skia from Mozilla's source, without hinting. There is no fontconfig: `serif`, `sans-serif` and all other general names mean Xevyron Sans, `monospace` means Xevyron Mono. There is no typeface with serifs, none for emoji and none for Arabic, Chinese and most other writing systems, except where a page brings one along. Italics are the upright letters, slanted.
+
+- **One program.** Firefox loads its large library, and that one loads the decoders of FFmpeg, by name. Here both are in the program: the start calls the library directly, and the decoders are one object whose names nobody else sees, which announces itself to NSPR as the two libraries that Firefox asks for. NSS and its list of certificate authorities are linked in as well. Left out are `clearkey` and OpenH264 (they need a process with a plugin), the models for artificial intelligence (`llama.cpp`) and the program `pingsender`.
+- **Its other processes** are the same program with `-contentproc`.
+- **Memory and time of its processes** come from `getprusage`, a function that only this system has. There is nothing about single threads.
+- **Opening a file with another program** works only if a file `.mailcap` names it.
+- **Its scripts take the system for Linux.** Many of them ask on which system they are and know three answers. What GNOME does there (the standard browser, entries in menus) is left out.
+- **Is there a network?** On other systems a message says when a cable has been pulled out. Here Firefox looks with `getifaddrs` every three seconds.
+- **Films and sounds** are decoded in a process of their own, as elsewhere: VP8, VP9, AV1, Opus, Vorbis, AAC, MP3, FLAC and WAV. **H.264 is missing**, and with it many films on the web; elsewhere Firefox takes it from the FFmpeg of the system. Only VP8 has been played in a test so far, for the others Firefox says that it can. Sounds are computed, but **nothing is heard yet**: the way to `/dev/audio` is missing.
+- **Code for pages** is written first and made executable afterwards, also in the processes for pages, where Firefox usually wants both at once. OpenBSD has the same switch.
+- **Left out** are WebGL, WebRTC (calls in the browser), printing, updates, reports about crashes and its use, help for blind people, and the sandbox around the processes for pages.
+- **The first start with a new profile** keeps the drive busy for about half a minute in QEMU, because Firefox makes its databases with many small writes that it wants confirmed. After that it is quiet.
+
+What has to be done, in this order:
+
+1. **Windows in `widget/xevyron`**: drawing, keys, mouse, the clipboard of the system, dialogs for files and colors. For comparison: the connection for Android has 11,800 lines, the one for GTK 51,500.
+2. **Sound** through `/dev/audio`.
+3. **H.264**, from the FFmpeg that Cinema uses.
+4. **A place in the system**: a package with an icon, and rights for its processes.

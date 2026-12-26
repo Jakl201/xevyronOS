@@ -4,9 +4,10 @@
 extern "C" {
 #endif
 struct timeval { time_t tv_sec; suseconds_t tv_usec; };
-#define FD_SETSIZE 256
-typedef struct { unsigned long bits[4]; } fd_set;
-#define FD_ZERO(s) ((void)((s)->bits[0] = (s)->bits[1] = (s)->bits[2] = (s)->bits[3] = 0))
+#define FD_SETSIZE 1024
+typedef struct { unsigned long bits[FD_SETSIZE / 64]; } fd_set;
+static inline void __fd_zero(fd_set *s) { for (int i = 0; i < FD_SETSIZE / 64; i++) s->bits[i] = 0; }
+#define FD_ZERO(s) __fd_zero(s)
 #define FD_SET(n, s) ((void)((s)->bits[(n) / 64] |= 1ul << ((n) % 64)))
 #define FD_CLR(n, s) ((void)((s)->bits[(n) / 64] &= ~(1ul << ((n) % 64))))
 #define FD_ISSET(n, s) ((int)((s)->bits[(n) / 64] >> ((n) % 64) & 1))

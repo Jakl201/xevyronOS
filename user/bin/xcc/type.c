@@ -126,6 +126,7 @@ bool is_lvalue(const struct node *n) { return n->kind == N_VAR || n->kind == N_D
 
 void typed(struct node *n) {
     if (!n || n->ty) return;
+    stack_check(n->at);
     static const char *const no = "this cannot be calculated with";
     switch (n->kind) {
     case N_ADDR:

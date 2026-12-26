@@ -11,6 +11,11 @@ static u64 nsyscalls;
 #define IO_CHUNK 65536
 
 static struct file *fget(int fd) { return fd >= 0 && fd < MAX_FDS ? current->proc->fds[fd] : NULL; }
+static bool keep(int fd, u64 how) { /* FD_KEEP; how: 0, 1 or anything else to ask */
+    u64 *w = &current->proc->keep[fd / 64], bit = 1ull << fd % 64;
+    if (how < 2) *w = how ? *w | bit : *w & ~bit;
+    return *w & bit;
+}
 int fd_install(struct file *f) {
     for (int i = 0; i < MAX_FDS; i++) if (!current->proc->fds[i]) { current->proc->fds[i] = f; return i; }
     file_put(f);
@@ -27,9 +32,10 @@ static int upath(char *out, u64 u) {
     return e;
 }
 
-static i64 sys_rw(int fd, u64 ubuf, size_t n, bool write) {
+static i64 sys_rw(int fd, u64 ubuf, size_t n, bool write, u64 *at) { /* at: the place in the file, NULL: where the descriptor stands */
     struct file *f = fget(fd);
     if (!f) return -EBADF;
+    if (at && *at >> 63) return -EINVAL;
     if (!vm_range_ok(current->proc->vm, ubuf, n, write ? VMA_R : VMA_W)) return -EFAULT;
     if (!n) return 0;
     if (write && local_too_long(f, n)) return -EMSGSIZE;
@@ -40,9 +46,9 @@ static i64 sys_rw(int fd, u64 ubuf, size_t n, bool write) {
         size_t c = MIN(n - (size_t)done, IO_CHUNK);
         if (write) {
             if ((r = copy_from_user(k, (void *)(ubuf + (u64)done), c))) break;
-            r = file_write(f, k, c);
+            r = file_write_at(f, k, c, at ? at : &f->pos);
         } else {
-            r = file_read(f, k, c);
+            r = file_read_at(f, k, c, at ? at : &f->pos);
             if (r > 0 && copy_to_user((void *)(ubuf + (u64)done), k, (size_t)r)) r = -EFAULT;
         }
         if (r <= 0) break;
@@ -52,6 +58,7 @@ static i64 sys_rw(int fd, u64 ubuf, size_t n, bool write) {
         if (current->proc->killed) break;
     }
     if (k != small) kfree(k);
+    if (write && done && f->flags & O_SYNC && f->type == FT_FILE) { int e = vfs_sync(); if (e) { done = 0; r = e; } }
     file_put(f);
     return done ? done : r;
 }
@@ -75,16 +82,16 @@ static i64 sys_spawn(u64 up, u64 uargv, u64 uopts) {
     if (e) return e;
     memset(&o, 0, sizeof o);
     if (copy_from_user(&o, (void *)uopts, __builtin_offsetof(struct spawn_opts, more))) return -EFAULT;
-    if (o.flags & SPAWN_MORE && copy_from_user(&o, (void *)uopts, sizeof o)) return -EFAULT;
+    if (o.flags & SPAWN_MORE && copy_from_user(&o, (void *)uopts, __builtin_offsetof(struct spawn_opts, folder))) return -EFAULT;
     if (denied(DENY_SPAWN) || (o.flags & SPAWN_CRED && !is_system())) return -EPERM;
     struct spawn_fd more[SPAWN_FDS];
     if (!(o.flags & SPAWN_MORE)) { o.more = NULL; o.nmore = 0; } /* programs made for an older version do not have these two */
     if (o.nmore > SPAWN_FDS) return -EINVAL;
     if (o.nmore && copy_from_user(more, o.more, o.nmore * sizeof *more)) return -EFAULT;
     o.more = more;
-    for (u64 i = 0; i < o.nmore; i++) if (more[i].to < 3 || more[i].to >= MAX_FDS || !fget(more[i].from)) return -EBADF;
+    for (u64 i = 0; i < o.nmore; i++) if (more[i].to < 3 || more[i].to >= MAX_FDS || (!fget(more[i].from) && !(more[i].from == -1 && o.flags & SPAWN_KEEP))) return -EBADF;
     enum { STRINGS = 128 * 1024, MANY = 4096 };
-    struct { char *argv[2 * MANY], home[sizeof current->proc->cred.home], confine[sizeof current->proc->confine], grant[PATH_MAX], text[STRINGS]; } *k = kmalloc(sizeof *k);
+    struct { char *argv[2 * MANY], home[sizeof current->proc->cred.home], confine[sizeof current->proc->confine], grant[PATH_MAX], folder[PATH_MAX], text[STRINGS]; } *k = kmalloc(sizeof *k);
     if (!k) return -ENOMEM;
     int n = 0, argc = 0;
     size_t used = 0;
@@ -93,6 +100,13 @@ static i64 sys_spawn(u64 up, u64 uargv, u64 uopts) {
     if (o.flags & SPAWN_CRED && o.home && strncpy_from_user(k->home, o.home, sizeof k->home) < 0) r = -EFAULT;
     if (o.confine && strncpy_from_user(k->confine, o.confine, sizeof k->confine) < 0) r = -EFAULT;
     if (o.grant && !r) r = upath(k->grant, (u64)o.grant);
+    if (o.flags & SPAWN_FOLDER && !r) {
+        struct stat st;
+        u64 at;
+        r = copy_from_user(&at, (void *)(uopts + __builtin_offsetof(struct spawn_opts, folder)), 8) ? -EFAULT : upath(k->folder, at);
+        if (!r && !(r = vfs_stat(k->folder, &st)) && st.type != FT_DIR) r = -ENOTDIR;
+    }
+    o.folder = k->folder;
     o.grant = k->grant;
     o.home = k->home;
     o.confine = k->confine;
@@ -124,9 +138,8 @@ static i64 sys_limit(u32 which, u64 v) {
     return (i64)old;
 }
 
-static i64 sys_poll(u64 ufds, u32 n, i64 timeout_ms) {
-    struct pollfd p[MAX_FDS];
-    if (n > MAX_FDS || copy_from_user(p, (void *)ufds, n * sizeof *p)) return -EFAULT;
+static i64 poll_with(struct pollfd *p, u64 ufds, u32 n, i64 timeout_ms) {
+    if (copy_from_user(p, (void *)ufds, n * sizeof *p)) return -EFAULT;
     u64 deadline = timeout_ms < 0 ? FOREVER : now_ns() + (u64)timeout_ms * 1000000;
     u64 fl = irq_save();
     int ready, e = 0;
@@ -134,7 +147,7 @@ static i64 sys_poll(u64 ufds, u32 n, i64 timeout_ms) {
         ready = 0;
         for (u32 i = 0; i < n; i++) {
             struct file *f = fget(p[i].fd);
-            p[i].revents = f ? (i16)(file_poll(f) & (p[i].events | POLLERR | POLLHUP)) : POLLERR;
+            p[i].revents = f ? (i16)(file_poll(f) & (p[i].events | POLLERR | POLLHUP)) : p[i].fd < 0 ? 0 : POLLERR | POLLNVAL;
             ready += p[i].revents != 0;
         }
         if (ready || e || !timeout_ms) break;
@@ -145,6 +158,15 @@ static i64 sys_poll(u64 ufds, u32 n, i64 timeout_ms) {
     if (e == -EINTR && !ready) return e;
     return copy_to_user((void *)ufds, p, n * sizeof *p) ? -EFAULT : ready;
 }
+static i64 sys_poll(u64 ufds, u32 n, i64 timeout_ms) {
+    struct pollfd few[64], *many;
+    if (n > MAX_FDS) return -EFAULT;
+    if (n <= 64) return poll_with(few, ufds, n, timeout_ms);
+    if (!(many = kmalloc(n * sizeof *many))) return -ENOMEM;
+    i64 r = poll_with(many, ufds, n, timeout_ms);
+    kfree(many);
+    return r;
+}
 
 static i64 sys_sysinfo(u64 u) {
     struct sysinfo s = {0};
@@ -152,7 +174,7 @@ static i64 sys_sysinfo(u64 u) {
     struct netinfo ni;
     heap_get_stats(&h);
     s.mem_total = pmm_total();
-    s.mem_free = pmm_free_bytes();
+    s.mem_free = pmm_free_bytes() + program_kept();
     s.kheap_bytes = (h.slab_pages + h.big_pages) * PAGE_SIZE;
     s.uptime_ns = now_ns();
     s.idle_ns = sched_idle_ns();
@@ -340,7 +362,6 @@ static i64 dispatch(struct regs *r) {
     case SYS_getpid: return current->proc->pid;
     case SYS_yield: yield(); return 0;
     case SYS_sleep: sleep_ns(a); return 0;
-    case SYS_clock: return a == CLOCK_REALTIME ? realtime() : a == CLOCK_REALTIME_NS ? realtime_ns() : (i64)now_ns();
     case SYS_mmap: {
         if (!affordable(a)) return -ENOMEM;
         u64 p = vm_map_anon(current->proc->vm, 0, a, VMA_R | VMA_W);
@@ -356,16 +377,20 @@ static i64 dispatch(struct regs *r) {
         current->fsbase = a;
         wrmsr(MSR_FSBASE, a);
         return 0;
+    case SYS_fault: return fault_call(r, (int)a, b, c);
     case SYS_local: return local_call((int)a, b, c, d);
 
     case SYS_open: return sys_open(a, (u32)b);
     case SYS_close:
         if (!(f = fget((int)a))) return -EBADF;
         current->proc->fds[(int)a] = NULL; /* the same truncation as in fget: a is a 64-bit user value */
+        keep((int)a, 0);
+        file_ranges_end(f, current->proc);
+        if (f->linger > 1 && f->refs == 1) sock_linger(f);
         file_put(f);
         return 0;
-    case SYS_read: return sys_rw((int)a, b, c, false);
-    case SYS_write: return sys_rw((int)a, b, c, true);
+    case SYS_read: case SYS_write: return sys_rw((int)a, b, c, r->rax == SYS_write, NULL);
+    case SYS_pread: case SYS_pwrite: return sys_rw((int)a, b, c, r->rax == SYS_pwrite, &d);
     case SYS_seek: case SYS_ttyctl: { /* like all calls that may sleep, keep the file while another thread could close it */
         if (!(f = fget((int)a))) return -EBADF;
         file_get(f);
@@ -412,18 +437,41 @@ static i64 dispatch(struct regs *r) {
         if (a == b) return (i64)b;
         g = current->proc->fds[b];
         current->proc->fds[b] = file_get(f);
-        if (g) file_put(g);
+        keep((int)b, 0);
+        if (g) { file_ranges_end(g, current->proc); file_put(g); }
         return (i64)b;
     }
     case SYS_fdctl:
         if (!(f = fget((int)a))) return -EBADF;
-        if (b == FD_FLAGS) return f->flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
+        if (b == FD_FLAGS) return f->flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_SYNC);
         if (b == FD_SETFLAGS) { f->flags = (f->flags & ~(u32)(O_APPEND | O_NONBLOCK)) | ((u32)c & (O_APPEND | O_NONBLOCK)); return 0; }
         if (b == FD_TRUNCATE) { file_get(f); e = file_truncate(f, c); file_put(f); return e; }
         if (b == FD_PATH) { file_get(f); if (!(e = file_path(f, path)) && copy_to_user((void *)c, path, strlen(path) + 1)) e = -EFAULT; file_put(f); return e; }
         if (b == FD_UTIME) { file_get(f); e = file_utime(f, c == UTIME_NOW_ ? realtime() : (i64)c, c == UTIME_NOW_); file_put(f); return e; }
         if (b == FD_CHMOD || b == FD_CHOWN) { file_get(f); e = b == FD_CHMOD ? file_chown(f, ~0u, ~0u, (u32)c) : file_chown(f, (u32)(c >> 32), (u32)c, ~0u); file_put(f); return e; }
         if (b == FD_QUEUED) return f->ops && f->ops->queued ? f->ops->queued(f) : -EINVAL;
+        if (b == FD_LOCK) { file_get(f); e = file_lock(f, (u32)c); file_put(f); return e; }
+        if (b == FD_KEEP) return keep((int)a, c);
+        if (b == FD_READY) return file_ready(f);
+        if (b == FD_RANGE) {
+            struct filerange k;
+            if (copy_from_user(&k, (void *)c, sizeof k)) return -EFAULT;
+            file_get(f);
+            e = file_range(f, &k);
+            if (!e && fget((int)a) != f) { file_ranges_end(f, current->proc); e = -EBADF; } /* another thread has closed it in the meantime */
+            file_put(f);
+            return e ? e : copy_to_user((void *)c, &k, sizeof k);
+        }
+        if (b == FD_DUP_READ) { /* whoever gets it cannot write, not even through a mapping */
+            if (f->type != FT_FILE || f->ops || !f->inode || (f->flags & O_ACCMODE) == O_WRONLY) return -EINVAL;
+            file_get(f);
+            g = file_reader(f);
+            file_put(f);
+            if (!g) return -ENOMEM;
+            for (u64 i = c; i < MAX_FDS; i++) if (!current->proc->fds[i]) { current->proc->fds[i] = g; return (i64)i; }
+            file_put(g);
+            return -EMFILE;
+        }
         if (b != FD_DUP) return -EINVAL;
         for (u64 i = c; i < MAX_FDS; i++) if (!current->proc->fds[i]) { current->proc->fds[i] = file_get(f); return (i64)i; }
         return -EMFILE;
@@ -536,6 +584,40 @@ static i64 dispatch(struct regs *r) {
         e = net_info(&ni);
         return e ? e : copy_to_user((void *)a, &ni, sizeof ni);
     }
+    case SYS_sockctl: {
+        if (!(f = fget((int)a))) return -EBADF;
+        if (f->type != FT_SOCK && f->type != FT_LOCAL) return -ENOTSOCK;
+        file_get(f);
+        i64 ret = -EINVAL;
+        struct sockaddr sa = {0};
+        char name[108];
+        switch (b) {
+        case SOCK_NAME: case SOCK_PEER:
+            if (f->type == FT_LOCAL) { if (!(ret = local_name(f, b == SOCK_PEER, name)) && copy_to_user((void *)c, name, sizeof name)) ret = -EFAULT; }
+            else if (!(ret = sock_name(f, b == SOCK_PEER, &sa)) && copy_to_user((void *)c, &sa, sizeof sa)) ret = -EFAULT;
+            break;
+        case SOCK_ERROR: ret = f->type == FT_SOCK ? sock_error(f) : 0; break;
+        case SOCK_KIND: ret = f->type == FT_SOCK ? sock_kind(f) : local_kind(f); break;
+        case SOCK_WAITS: ret = (i64)((u64)f->wait_out << 32 | f->wait_in); break;
+        case SOCK_SETWAITS: if (!(c >> 63) && !(c >> 31 & 1)) { f->wait_in = (u32)c; f->wait_out = (u32)(c >> 32); ret = 0; } break;
+        case SOCK_OPTIONS: ret = f->options; break;
+        case SOCK_SETOPTIONS: f->options = (u32)c & 0xFFFF; ret = 0; break;
+        case SOCK_LINGER: ret = f->linger; break;
+        case SOCK_SETLINGER: if (c <= 65536) { f->linger = (u32)c; ret = 0; } break;
+        case SOCK_END: if (f->type == FT_SOCK && c >= 1 && c <= 3) ret = sock_shutdown(f, (int)c); break;
+        case SOCK_PEEK: {
+            size_t n = MIN(d, 65536ul);
+            u8 *k = f->type == FT_SOCK ? kmalloc(n + 1) : NULL;
+            if (!k) { if (f->type == FT_SOCK) ret = -ENOMEM; break; }
+            ret = sock_recvfrom(f, k, n, &sa, FOREVER, true);
+            if (ret >= 0 && (copy_to_user((void *)c, k, (size_t)ret) || (r->r8 && copy_to_user((void *)r->r8, &sa, sizeof sa)))) ret = -EFAULT;
+            kfree(k);
+            break;
+        }
+        }
+        file_put(f);
+        return ret;
+    }
     case SYS_bind: case SYS_connect: case SYS_listen: case SYS_accept: case SYS_shutdown: case SYS_sendto: case SYS_recvfrom: {
         if (!(f = fget((int)a))) return -EBADF;
         if (f->type != FT_SOCK) return -EINVAL;
@@ -546,7 +628,7 @@ static i64 dispatch(struct regs *r) {
         case SYS_bind: if (!copy_from_user(&sa, (void *)b, sizeof sa)) ret = sock_bind(f, &sa); break;
         case SYS_connect: if (!copy_from_user(&sa, (void *)b, sizeof sa)) ret = sock_connect(f, &sa); break;
         case SYS_listen: ret = sock_listen(f, (int)b); break;
-        case SYS_shutdown: ret = sock_shutdown(f); break;
+        case SYS_shutdown: ret = sock_shutdown(f, 2); break;
         case SYS_accept:
             ret = sock_accept(f, &g, &sa);
             if (!ret) { ret = fd_install(g); if (b && ret >= 0 && copy_to_user((void *)b, &sa, sizeof sa)) ret = -EFAULT; }
@@ -557,7 +639,7 @@ static i64 dispatch(struct regs *r) {
             if (r->rax == SYS_sendto) {
                 if (!copy_from_user(k, (void *)b, c) && !copy_from_user(&sa, (void *)d, sizeof sa)) ret = sock_sendto(f, k, c, &sa);
             } else {
-                ret = sock_recvfrom(f, k, c, &sa, r->r8 == FOREVER ? FOREVER : r->r8 * 1000000);
+                ret = sock_recvfrom(f, k, c, &sa, r->r8 == FOREVER ? FOREVER : r->r8 * 1000000, false);
                 if (ret >= 0 && (copy_to_user((void *)b, k, (size_t)ret) || (d && copy_to_user((void *)d, &sa, sizeof sa)))) ret = -EFAULT;
             }
             kfree(k);
@@ -571,7 +653,10 @@ static i64 dispatch(struct regs *r) {
     return -ENOSYS;
 }
 
+static i64 clock_of(u64 which) { return which == CLOCK_REALTIME ? realtime() : which == CLOCK_REALTIME_NS ? realtime_ns() : (i64)now_ns(); }
+
 void syscall_dispatch(struct regs *r) { /* interrupts are off, before and after */
+    if (r->rax == SYS_clock) { r->rax = (u64)clock_of(r->rdi); return; } /* programs ask for it all the time, and it needs nothing that the lock protects. Whoever wants something from this thread sends an interrupt */
     kernel_lock();
     sti();
     nsyscalls++;
@@ -579,4 +664,5 @@ void syscall_dispatch(struct regs *r) { /* interrupts are off, before and after 
     cli();
     return_to_user_work(r);
     kernel_unlock();
+    if (r->vec == VEC_RESTORED) enter_user(r);
 }

@@ -41,6 +41,8 @@ static void say(const struct token *at, const char *what, const char *fmt, va_li
     fdprintf(2, "    %.*s\n    %s\n", n, l, mark);
 }
 void fail_at(const struct token *at, const char *fmt, ...) { va_list ap; va_start(ap, fmt); say(at, "error", fmt, ap); va_end(ap); exit(1); }
+static u64 top; /* where the stack was at the start */
+void stack_check(const struct token *at) { char here; u64 a = (u64)&here; if (a > top) top = a; else if (top - a > USER_STACK_SIZE - (1 << 20)) fail_at(at, "this is nested too deeply, or an expression of too many parts"); }
 void warn_at(const struct token *at, const char *fmt, ...) { va_list ap; va_start(ap, fmt); say(at, "warning", fmt, ap); va_end(ap); warnings++; }
 
 /* ---- files ---- */

@@ -29,6 +29,10 @@ enum syscall_nr {
     SYS_threadptr,              /* address: what the register FS of this thread points to, for thread-local variables */
     SYS_local,                  /* LOCAL_*, descriptor, ... */
     SYS_utime,                  /* path, seconds since 1970 or UTIME_NOW_: when the file was changed */
+    SYS_sockctl,                /* SOCK_NAME and so on */
+    SYS_pread,                  /* descriptor, memory, size, place in the file: like read and write, but where the descriptor stands does not count and does not change */
+    SYS_pwrite,
+    SYS_fault,                  /* FAULT_*, address, size */
     SYS_COUNT
 };
 
@@ -42,19 +46,26 @@ enum syscall_nr {
 #define O_TRUNC  0x200
 #define O_APPEND 0x400
 #define O_NONBLOCK 0x800
+#define O_SYNC   0x1000         /* what is written is on the disk before the call comes back */
 #define O_DIRECTORY 0x10000
 
 /* SYS_fdctl: descriptor, what, value */
-enum { FD_FLAGS, FD_SETFLAGS, FD_DUP, FD_TRUNCATE, FD_PATH, FD_UTIME, FD_CHMOD, FD_CHOWN, FD_QUEUED }; /* -> the O_* it has; O_NONBLOCK and O_APPEND can be changed; the lowest free descriptor from value on; the new size of the file; of an open folder: char[PATH_MAX], where it is; the time as for SYS_utime; the mode; uid << 32 | gid, each may be ~0u; of /dev/audio: how many bytes were written and not played yet */
+enum { FD_FLAGS, FD_SETFLAGS, FD_DUP, FD_TRUNCATE, FD_PATH, FD_UTIME, FD_CHMOD, FD_CHOWN, FD_QUEUED, FD_LOCK, FD_KEEP, FD_READY, FD_RANGE, FD_DUP_READ }; /* -> the O_* it has; O_NONBLOCK and O_APPEND can be changed; the lowest free descriptor from value on (FD_DUP_READ, at the end of the list: a new open file on the same contents, only for reading, for a file that can be read); the new size of the file; of an open folder: char[PATH_MAX], where it is; the time as for SYS_utime; the mode; uid << 32 | gid, each may be ~0u; of /dev/audio: how many bytes were written and not played yet;
+ * LOCK_* of <sys/file.h>, a lock on the file for all who ask for one, until it is given back or nobody has this open file any more;
+ * 1 = handed on to programs that are started with SPAWN_KEEP, 0 = not, as every new descriptor, 2 = only ask; how many bytes can be read without waiting; struct filerange *, a lock on a part of the file */
+struct filerange { u64 from, size; u32 how; i32 pid; }; /* size 0: to the end, however far that will be. how: LOCK_*, or RANGE_ASK with the one that is wanted -> LOCK_UN, or a lock of another process that is in the way and its pid.
+ * These belong to the process: all its threads and descriptors have the same ones, and they end when it closes any descriptor of the file */
+#define RANGE_ASK 16
 #define UTIME_NOW_ (~0ull >> 1)
 
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
 
+#define USER_STACK_SIZE (8ull << 20) /* of the first thread; memory is only taken for what is used */
 #define PATH_MAX 512
 #define NAME_MAX 247
-#define MAX_FDS 256
+#define MAX_FDS 1024
 
 enum { FT_NONE, FT_FILE, FT_DIR, FT_CHAR, FT_PIPE, FT_SOCK, FT_PORT, FT_DISK, FT_LOCAL };
 
@@ -81,6 +92,7 @@ struct statfs { u64 block_size, blocks, free_blocks, inodes, free_inodes; char t
 #define POLLOUT 4
 #define POLLERR 8
 #define POLLHUP 16
+#define POLLNVAL 32             /* there is no such descriptor; one below 0 is passed over */
 struct pollfd { i32 fd; i16 events, revents; };
 
 /* ---- processes ---- */
@@ -89,6 +101,8 @@ struct pollfd { i32 fd; i16 events, revents; };
 #define SPAWN_CRED       4      /* runs as somebody else: uid, gid, caps and home count. Only for uid 0 */
 #define SPAWN_TRACE      8      /* stops before its first instruction and is debugged by the caller */
 #define SPAWN_MORE       16     /* more descriptors than 0, 1 and 2: more and nmore count. Without it the kernel does not read these two */
+#define SPAWN_KEEP       64     /* the descriptors marked with FD_KEEP keep their numbers in the new process, and their mark; in more, from = -1 leaves one out */
+#define SPAWN_FOLDER     32     /* begins in another folder than the caller: folder counts. Without it the kernel does not read it */
 struct spawn_opts {
     i32 fds[3]; u32 flags;      /* fds: parent descriptors for 0,1,2; -1 = closed */
     u32 deny;                   /* DENY_*, in addition to what the caller itself is denied */
@@ -99,6 +113,7 @@ struct spawn_opts {
     const char *grant;          /* with DENY_FILES: a single file it can use as well, because the user has opened it with this program */
     const struct spawn_fd *more;
     u64 nmore;                  /* up to SPAWN_FDS */
+    const char *folder;
 };
 struct spawn_fd { i32 from, to; }; /* descriptor of the caller, and which one it becomes in the new process: 3 or more */
 #define SPAWN_FDS 32
@@ -134,6 +149,15 @@ enum { DBG_ATTACH, DBG_DETACH, DBG_WAIT, DBG_GETREGS, DBG_SETREGS, DBG_READ, DBG
 enum { DBG_STARTED = 1, DBG_BREAKPOINT, DBG_STEPPED, DBG_FAULT, DBG_STOPPED, DBG_EXITED };
 struct dbgregs { u64 rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rflags; };
 struct dbgevent { u32 kind, tid; i32 vec, code; u64 addr, err; struct dbgregs r; };
+
+/* SYS_fault: a program that wants to know when it does something forbidden, instead of ending.
+ * FAULT_HANDLER: address of a function, 0: none. For all threads. It begins with rdi = struct faultframe * on the stack of the thread, below what the
+ *   thread may still be using there, and does not return: it calls FAULT_RETURN. Only the registers in the frame are kept for it.
+ * FAULT_STACK: address, size, of the calling thread: it runs there instead, unless the thread is there already. Size 0: not any more
+ * FAULT_RETURN: struct faultframe *; the thread goes on with these registers
+ * When there is no room for the frame, the program ends as it does without a handler. A debugger hears of a fault first. */
+enum { FAULT_HANDLER, FAULT_STACK, FAULT_RETURN };
+struct faultframe { struct dbgregs r; u64 vec, err, addr, there; }; /* vec: the number the processor gives it, 14 = memory; for 14: which address, and 1 if something is there that only must not be used this way */
 
 /* SYS_crashes: the newest one that is known already, struct crashinfo *, how many -> number. Of the own user, for uid 0 of everybody */
 struct crashinfo { u64 seq; i64 time; i32 pid, vec; u32 uid, frames; u64 rip, addr, err, rsp, trace[16]; char name[32]; };
@@ -288,6 +312,17 @@ struct pciinfo { u8 bus, dev, fn, cls, sub, prog; u16 vendor, device; char drive
 /* ---- networking ---- */
 enum { SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_ICMP = 3 };
 struct sockaddr { u32 ip; u16 port, pad; };              /* host byte order */
+/* SYS_sockctl: descriptor, what, ... for sockets of the network and, where nothing else is said, for those of SYS_local.
+ * SOCK_NAME, SOCK_PEER: struct sockaddr *, or char[108] for a local one: where it is itself, and who is at the other end. A name that is empty: none
+ * SOCK_ERROR: -> 0 or the negative error of a connection that was made in the background; it is told once
+ * SOCK_KIND: -> SOCK_STREAM and so on. SOCK_WAITS, SOCK_SETWAITS: how long reading (lower half) and writing (upper half) may take in milliseconds, 0 = for ever
+ * SOCK_OPTIONS, SOCK_SETOPTIONS: 16 bits, of which the kernel knows only SOCK_REUSE; the library remembers in the others what a program has asked for
+ * SOCK_END: 1 = no more reading, 2 = no more writing, 3 = both. SOCK_PEEK: memory, size, struct sockaddr * or NULL -> bytes, which stay where they are. Both only for the network
+ * SOCK_LINGER, SOCK_SETLINGER: what closing does with bytes that were not sent yet. 0 = they are sent in the background, 1 = they are thrown away and the connection
+ * ends at once, more = closing waits for them, one second less than that at most */
+enum { SOCK_NAME, SOCK_PEER, SOCK_ERROR, SOCK_KIND, SOCK_WAITS, SOCK_SETWAITS, SOCK_OPTIONS, SOCK_SETOPTIONS, SOCK_END, SOCK_PEEK, SOCK_LINGER, SOCK_SETLINGER };
+#define SOCK_ROOM 65536         /* bytes of a connection that wait to be sent, and as many to be read */
+#define SOCK_REUSE 1            /* SYS_bind: a connection that still uses the port is no hindrance */
 #define IP4(a, b, c, d) ((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
 struct netinfo {
     char name[16], driver[16];

@@ -1,0 +1,32 @@
+<!DOCTYPE html><html lang="de"><meta charset="utf-8"><title>Checks</title>
+<!-- A page that checks Firefox from inside. test_mozilla.py opens it and reads what it says with dump(), which goes to the terminal when browser.dom.window.dump.enabled is set. -->
+<style>body{margin:0;font:16px sans-serif}#colour{width:200px;height:100px;background:linear-gradient(90deg,#f00 50%,#00f 50%)}#row{display:flex;width:300px}#row div{flex:1;height:50px;background:#0a0}#row div+div{background:#ff0}td{padding:2px 10px}</style>
+<div id="colour"></div><div id="row"><div></div><div></div></div><h1>Größe, Ärger, Übung</h1><table id="table"></table><div id="pics"></div>
+<script>
+const say = (name, value, good) => { const r = table.insertRow(); r.insertCell().textContent = name; r.insertCell().textContent = value; dump(`CHECK ${good ? 'ok' : 'BAD'} ${name}: ${value}\n`); };
+const limit = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('nothing after ' + ms + ' ms')), ms))]);
+const happens = (o, name) => new Promise((ok, no) => { o.addEventListener(name, ok, { once: true }); o.addEventListener('error', e => no(new Error(name + ': ' + (o.error?.message || e.message || 'error'))), { once: true }); });
+const pixel = (from, w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(from, 0, 0); return [...x.getImageData(w >> 1, h >> 1, 1, 1).data]; };
+const tests = {
+  async visits() { const n = +(localStorage.getItem('visits') || 0) + 1; localStorage.setItem('visits', n); return [n, true]; }, // counts across starts
+  async loop() { let s = 0; for (let i = 0; i < 3e7; i++) s = (s + i * i) % 1000003; return [s, s === 752938]; },
+  async wasm() { const b = new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,10,9,1,7,0,32,0,32,1,106,11]); const n = (await WebAssembly.instantiate(b)).instance.exports.add(40, 2); return [n, n === 42]; },
+  async worker() { const w = new Worker(URL.createObjectURL(new Blob(['onmessage=e=>postMessage(e.data*2)']))); w.postMessage(21); const n = (await happens(w, 'message')).data; return [n, n === 42]; },
+  async crypto() { const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('abc')))].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 16); return [h, h === 'ba7816bf8f01cfea']; },
+  async database() { const o = indexedDB.open('x', 1); o.onupgradeneeded = () => o.result.createObjectStore('s'); await happens(o, 'success'); const s = o.result.transaction('s', 'readwrite').objectStore('s'); s.put('there', 1); const r = s.get(1); await happens(r, 'success'); return [r.result, r.result === 'there']; },
+  async texts() { const v = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5).replace(/\s/g, ' ') + ', ' + new Intl.DateTimeFormat('de-DE', { dateStyle: 'full', timeZone: 'UTC' }).format(new Date(Date.UTC(2026, 11, 26))); return [v, v === '1.234,50 €, Samstag, 26. Dezember 2026']; },
+  async svg() { const i = new Image(); i.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><circle cx="30" cy="30" r="25" fill="rgb(0,128,0)"/></svg>'; await i.decode(); pics.append(i); const p = pixel(i, 60, 60); return [p, String(p) === '0,128,0,255']; },
+  ...Object.fromEntries(['png', 'jpeg', 'webp'].map(kind => [kind, async () => { const c = document.createElement('canvas'); c.width = c.height = 60; const x = c.getContext('2d'); x.fillStyle = '#36c'; x.fillRect(0, 0, 60, 60); const i = new Image(); i.src = c.toDataURL('image/' + kind); await i.decode(); pics.append(i); const p = pixel(i, 60, 60); return [p, i.src.startsWith('data:image/' + kind) && Math.abs(p[0] - 51) < 6 && Math.abs(p[2] - 204) < 6]; }])),
+  async frame() { const f = document.createElement('iframe'); f.srcdoc = '<script>parent.postMessage("inside","*")<\/script>'; const p = happens(window, 'message'); document.body.append(f); const v = (await p).data; return [v, v === 'inside']; },
+  async animation() { const a = performance.now(); for (let i = 0; i < 30; i++) await new Promise(requestAnimationFrame); const ms = Math.round(performance.now() - a); return [ms + ' ms for 30', ms > 200 && ms < 2500]; },
+  async sound() { const c = new OfflineAudioContext(1, 4410, 44100), o = c.createOscillator(); o.connect(c.destination); o.start(); const m = Math.max(...(await c.startRendering()).getChannelData(0)); return [m.toFixed(3), m > 0.99]; },
+  async kinds() { const v = document.createElement('video'), l = ['video/webm; codecs="vp8,vorbis"', 'video/webm; codecs="vp9,opus"', 'video/webm; codecs="av01.0.01M.08"', 'audio/mpeg', 'audio/flac', 'audio/wav'].map(x => v.canPlayType(x) || 'no'); return [l.join(' | '), !l.includes('no')]; },
+  async film() { // records what is drawn on a canvas, and plays it: a coder, a container, a decoder in its own process, pictures on time
+    const c = document.createElement('canvas'); c.width = 160; c.height = 120; const x = c.getContext('2d'); let n = 0; const draw = () => { x.fillStyle = '#36c'; x.fillRect(0, 0, 160, 120); x.fillStyle = '#fff'; x.fillRect(n++ % 40, 0, 4, 4); }; draw();
+    const r = new MediaRecorder(c.captureStream(25), { mimeType: 'video/webm; codecs="vp8"' }), parts = []; r.ondataavailable = e => parts.push(e.data); const end = happens(r, 'stop'); r.start(); const timer = setInterval(draw, 40); setTimeout(() => { clearInterval(timer); r.stop(); }, 1200); await end;
+    const blob = new Blob(parts, { type: 'video/webm' }), v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(blob); pics.append(v); const ended = happens(v, 'ended'); await v.play(); await ended; const p = pixel(v, 160, 120);
+    return [`${v.videoWidth}x${v.videoHeight}, ${v.currentTime > 0.6 ? 'long enough' : v.currentTime + ' s'}, ${p}`, v.videoWidth === 160 && v.currentTime > 0.6 && Math.abs(p[0] - 51) < 12 && Math.abs(p[2] - 204) < 12]; },
+  async fetch() { const s = await (await fetch('data:text/plain,hello')).text(); return [s, s === 'hello']; },
+};
+(async () => { for (const [name, f] of Object.entries(tests)) try { say(name, ...await limit(f(), 15000)); } catch (e) { say(name, String(e), false); } dump('CHECK end\n'); document.title = 'end'; })();
+</script></html>

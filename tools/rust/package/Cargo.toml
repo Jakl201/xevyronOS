@@ -1,0 +1,11 @@
+# Used by tools/test_rust.py
+[package]
+name = "words"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+count = { path = "count" }
+
+[workspace]
+members = ["count"]

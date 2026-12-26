@@ -18,6 +18,8 @@ void   pmm_free_run(phys_t p, size_t pages);
 u64    pmm_total(void);                     /* bytes */
 u64    pmm_end(void);                       /* no memory has an address behind this */
 u64    pmm_free_bytes(void);
+bool   program_shrink(void);                /* filemap.c: gives back what is only kept in case that a program is started again. Does not sleep */
+u64    program_kept(void);                  /* how much that is */
 
 /* ---- page tables ---- */
 #define PTE_P   (1ull << 0)
@@ -71,18 +73,21 @@ struct vma {
     u32 prot, max;      /* max: what it can be changed to */
     enum { VMA_ANON, VMA_SHM, VMA_DEVICE, VMA_FILE } kind;
     struct shm *shm;
-    struct vma *next;
+    struct vma *prev, *next, *left, *right; /* in the list, and in the tree */
+    u64 rank, gap, widest; /* gap: in front of it; widest: the largest one of it and all below it in the tree */
     /* VMA_FILE: */
     struct filemap *map;
     u64 page;           /* the one of the file that start shows */
     bool shared;
+    bool sealed;        /* a program: the file cannot change, so even code needs no copy */
     struct vmspace *vs;
     struct vma *mnext;  /* all that show the same file */
 };
 struct vmspace {
     phys_t pml4;
-    struct vma *vmas;   /* sorted by address */
+    struct vma *vmas, *tree; /* sorted by address */
     u64 anon_pages;     /* resident private pages */
+    struct filemap *program; /* if it was too large to be read as a whole */
     u64 mmap_base;      /* where the search for a free range begins, different every time */
 };
 
@@ -99,9 +104,16 @@ i64  vm_map(struct vmspace *vs, u64 addr, int fixed, size_t size, u32 prot, u32 
 int  vm_protect(struct vmspace *vs, u64 addr, size_t size, u32 prot);
 int  vm_drop(struct vmspace *vs, u64 addr, size_t size);
 int  vm_sync(struct vmspace *vs, u64 addr, size_t size);
+struct filemap;
+int  vm_map_program(struct vmspace *vs, u64 addr, size_t size, u32 prot, struct filemap *m, u64 page, u64 end); /* a part of a program that nobody can change; from end on the last page is zero */
+struct vma *vm_sealed(struct vmspace *vs, u64 a); /* the part of such a program that is there */
+bool vm_own(struct vmspace *vs, u64 a);     /* it gets a copy of this page, which is there already */
+bool vm_sound(struct vmspace *vs);
 u64  vm_skip(phys_t pml4, u64 a, u64 end); /* the next address that has a page table */
 bool vm_fault(struct vmspace *vs, u64 addr, u64 err); /* true when resolved. May wait for a disk if the address belongs to a file */
 bool vm_is_private(struct vmspace *vs, u64 addr);
+/* What an address stands for: a place in shared memory or in a shared file, which other processes may have at another address, or one of this process alone */
+const void *vm_what(struct vmspace *vs, u64 a, u64 *at);
 bool vm_range_ok(struct vmspace *vs, u64 addr, size_t len, u32 prot);
 
 int  copy_from_user(void *dst, const void *usrc, size_t n);

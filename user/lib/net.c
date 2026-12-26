@@ -15,9 +15,22 @@ bool ip_parse(const char *s, u32 *ip) {
     *ip = v;
     return true;
 }
-int net_resolve(const char *host, u32 *ip) {
-    if (ip_parse(host, ip)) return 0;
-    if (!strcmp(host, "localhost")) { *ip = IP4(127, 0, 0, 1); return 0; }
+/* A name in an answer: parts with their length in front, which may go on at another place. Only letters that can be printed are let through. */
+static bool read_name(const u8 *r, size_t len, size_t at, char *out, size_t size) {
+    size_t k = 0;
+    for (int jumps = 0; at < len && r[at];) {
+        size_t l = r[at++];
+        if ((l & 0xC0) == 0xC0) { if (at >= len || ++jumps > 32) return false; at = (l & 63) << 8 | r[at]; continue; }
+        if (l > 63 || at + l > len || k + l + 2 > size) return false;
+        if (k) out[k++] = '.';
+        for (; l; l--, at++) { if (r[at] <= ' ' || r[at] > '~') return false; out[k++] = (char)r[at]; }
+    }
+    out[k] = 0;
+    return k && at < len;
+}
+/* Asks the name server. TYPE_A: out is a u32; TYPE_PTR: a name */
+enum { TYPE_A = 1, TYPE_PTR = 12 };
+static int ask(const char *host, u8 kind, void *out, size_t size) {
     struct netinfo ni;
     int e = (int)SC(netinfo, &ni);
     if (e) return e;
@@ -37,7 +50,7 @@ int net_resolve(const char *host, u32 *ip) {
         n += l;
         p += l + (p[l] == '.');
     }
-    q[n++] = 0; q[n++] = 0; q[n++] = 1; q[n++] = 0; q[n++] = 1; /* type A, class IN */
+    q[n++] = 0; q[n++] = 0; q[n++] = kind; q[n++] = 0; q[n++] = 1; /* class IN */
     int fd = (int)SC(socket, SOCK_DGRAM);
     if (fd < 0) return fd;
     struct sockaddr a = {ni.dns, 53, 0}, from;
@@ -57,12 +70,26 @@ int net_resolve(const char *host, u32 *ip) {
             if (o + 10 > (size_t)len) break;
             u16 type = (u16)(r[o] << 8 | r[o + 1]), dl = (u16)(r[o + 8] << 8 | r[o + 9]);
             o += 10;
-            if (type == 1 && dl == 4 && o + 4 <= (size_t)len) { *ip = IP4(r[o], r[o + 1], r[o + 2], r[o + 3]); e = 0; break; }
+            if (type == TYPE_A && kind == type && dl == 4 && o + 4 <= (size_t)len) { *(u32 *)out = IP4(r[o], r[o + 1], r[o + 2], r[o + 3]); e = 0; break; }
+            if (type == TYPE_PTR && kind == type && read_name(r, (size_t)len, o, out, size)) { e = 0; break; }
             o += dl;
         }
     }
     close(fd);
     return e;
+}
+int net_resolve(const char *host, u32 *ip) {
+    char own[256];
+    if (ip_parse(host, ip)) return 0;
+    if (!config_get("hostname", own, sizeof own)) strlcpy(own, "xevyron", sizeof own);
+    if (!strcasecmp(host, "localhost") || !strcasecmp(host, own)) { *ip = IP4(127, 0, 0, 1); return 0; }
+    return ask(host, TYPE_A, ip, sizeof *ip);
+}
+int net_name(u32 ip, char *out, size_t n) {
+    char q[40];
+    if (ip == IP4(127, 0, 0, 1)) return strlcpy(out, "localhost", n) < n ? 0 : -ENAMETOOLONG;
+    snprintf(q, sizeof q, "%u.%u.%u.%u.in-addr.arpa", ip & 255, ip >> 8 & 255, ip >> 16 & 255, ip >> 24);
+    return ask(q, TYPE_PTR, out, n);
 }
 int tcp_connect(const char *host, u16 port) {
     struct sockaddr a = {0, port, 0};

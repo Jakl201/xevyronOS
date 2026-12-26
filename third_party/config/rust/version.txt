@@ -1,0 +1,4 @@
+# The version of Rust that library.patch fits, see tools/xevrust.py
+release 1.103.0-nightly
+toolchain nightly-2026-12-24
+commit 9431e4e320dee2ca9b1ddc393113a8d41d673ad5

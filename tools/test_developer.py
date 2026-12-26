@@ -1,5 +1,5 @@
 """Tests of what developers use: the compiler, the debugger, the build tool, the templates and the development application."""
-import glob, os, re, sys, threading, time
+import glob, os, random, re, sys, threading, time
 from testkit import *
 import novafs
 from test_users import login
@@ -20,9 +20,11 @@ def in_image(v, *paths):
 def compiler(t):
     """Programs that the compiler of the system has made do what the same sources do that clang has compiled."""
     b = build.Build(); obj = TMP + '/features.o'; elf = TMP + '/features'; b.run([b.cc] + build.COMMON + build.USER + ['-w', '-c', 'tools/xcc/features.c', '-o', obj]); b.run([b.lld, '-T', 'user/user.ld', '--gc-sections', '-static', '-nostdlib', '-o', elf, obj] + glob.glob(build.OUT + '/obj/user/user_lib_*.o') + glob.glob(build.OUT + '/obj/user/lib_string.c.o'))
-    v = t.vm(image=with_files('xcc', {'clang': elf, 'features.c': 'tools/xcc/features.c', 'utest.c': 'user/bin/utest.c'}), cmdline='nogui', snapshot=False); login(v, 'user', 'secret'); sh = lambda c, s=30: v.sh(c, s)
+    for name, what in ('sum', 'n'), ('long', 'A(n)'): open(TMP + '/%s.c' % name, 'w').write('#define A(...) ' + ' + '.join(['__VA_ARGS__'] * 16) + '\nint main(int n, char **v) { (void)v; return (A(A(A(%s)))) %% 251; }\n' % what)
+    v = t.vm(image=with_files('xcc', {'clang': elf, 'features.c': 'tools/xcc/features.c', 'sum.c': TMP + '/sum.c', 'long.c': TMP + '/long.c', 'utest.c': 'user/bin/utest.c'}), cmdline='nogui', snapshot=False); login(v, 'user', 'secret'); sh = lambda c, s=30: v.sh(c, s)
     out = sh('cd /home/src; xcc -v features.c'); t.ok('compile a program with everything C has', 'features:' in out and 'error' not in out and 'warning' not in out, out); out = sh('/home/src/features'); t.ok('it computes what C demands', re.search(r'(\d+) checks, 0 failed', out), out)
     out = sh('chmod 755 /home/src/clang; /home/src/clang'); t.ok('clang agrees about that', re.search(r'(\d+) checks, 0 failed', out), out)
+    out = sh('xcc sum.c -o sum && ./sum; echo =$?; xcc long.c -o long; echo =$?'); t.ok('a sum of 4096 parts is right, and one of 65536 is refused with a message', '=%d' % (4096 % 251) in out and 'nested too deeply, or an expression of too many parts' in out and '=1' in out.splitlines()[-1] and 'segmentation' not in out, out)
     out = sh('cd /home/src; xcc -v -o utest utest.c'); t.ok('compile the self test of the system', 'utest:' in out and 'error' not in out, out); out = sh('/home/src/utest'); t.ok('compiled this way it finds nothing wrong either', re.search(r'(\d{3}) checks?, 0 failed', out), out[-1500:])
 
 @group(150)
@@ -136,6 +138,75 @@ def cplus(t):
     out = sh('./cplus uncaught; echo =$?'); t.ok('an exception that nobody catches says what it is', 'uncaught exception of type std::runtime_error: nobody wants it' in out and '=134' in out, out); out = sh('./cplus noexcept; echo =$?'); t.ok('and one that leaves a noexcept function', 'terminating' in out and '=134' in out, out)
     out = sh('./cplus terminate; echo =$?'); t.ok('the program can have the last word', 'the last function' in out and '=134' in out, out); out = sh('echo 1 2 39 | ./cplus input'); t.ok('cin, cout, cerr, wcout and print in their order', re.search(r'sum 42\r?\ndone\r?\nä世\r?\nlast 1', out), out)
     out = sh('export SHOW_END=1; ./cplus input < /dev/null'); t.ok('objects of the program end in reverse order', out.rstrip().endswith('ba'), out)
+
+@group(60)
+def sockets(t):
+    """Names of sockets, waiting with an end, looking without taking, reading at a place, semaphores, starting in another folder, 1200 threads, sizes of blocks: from both compilers."""
+    import xevcc; elf = TMP + '/sockets'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/sockets.c']), 0); good = lambda out: re.search(r'sockets: (\d{3}) checks, 0 failed', out)
+    v = t.vm(image=with_files('sockets', {'clang': elf, 'sockets.c': 'tools/xcc/sockets.c'}), cmdline='nogui', snapshot=False, smp=4); login(v, 'user', 'secret'); out = v.sh('cd /home/src; chmod 755 clang; ./clang', 30); t.ok('compiled by clang', good(out), out)
+    out = v.sh('xcc -o own sockets.c && ./own', 40); t.ok('compiled by xcc', good(out) and 'warning' not in out, out)
+
+@group(60)
+def sharing(t):
+    """What programs hand each other: descriptors, locks on files, semaphores; a thousand open files, how a connection ends, names of computers: from both compilers."""
+    import xevcc; elf = TMP + '/sharing'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/sharing.c']), 0); good = lambda out: re.search(r'sharing: (\d{4}) checks, 0 failed', out)
+    v = t.vm(image=with_files('sharing', {'clang': elf, 'sharing.c': 'tools/xcc/sharing.c'}), cmdline='nogui', snapshot=False, smp=4); login(v, 'user', 'secret'); out = v.sh('cd /home/src; chmod 755 clang; ./clang', 30); t.ok('compiled by clang', good(out), out)
+    out = v.sh('xcc -o own sharing.c && ./own', 40); t.ok('compiled by xcc', good(out) and 'warning' not in out, out)
+
+@group(60)
+def large_program(t):
+    """Programs from 4 MB are shown from their file: many at once, changed, deleted and replaced while they run, looked at by a debugger, and given back when the memory is needed."""
+    import xevcc; elf = TMP + '/large'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-g', '-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/large.c']), 0); t.ok('it is large enough', os.path.getsize(elf) > 4 << 20)
+    v = t.vm(image=with_files('large', {'large': elf, 'large.c': 'tools/xcc/large.c'}), cmdline='nogui', snapshot=False, smp=4, mem=512); login(v, 'user', 'secret'); sh = v.sh
+    sh('cd /home/src; chmod 755 large; cp large /tmp/large; cp large other'); good = 'large: right\n'
+    for where in './large', '/tmp/large': t.eq(where + ' is right, also the second time', sh('%s; %s' % (where, where)), good * 2)
+    out = sh(''.join('./large wait go > out%d & ' % i for i in range(8)) + 'sleep 1; ./large; touch go; sleep 1; cat out0 out1 out2 out3 out4 out5 out6 out7; rm go', 30); t.ok('eight at once', out.count('large: still right') == 8 and good in out, out)
+    for what, do in ('deleted', 'rm large'), ('replaced', 'mv other large'): out = sh('./large wait go > out & sleep 0.3; %s; sleep 0.3; ./large; touch go; sleep 0.6; cat out; rm go; cp /tmp/large large' % do); t.ok('%s while it runs' % what, 'large: still right' in out and ('command not found' if what == 'deleted' else 'large: right') in out, out)
+    t.eq('afterwards it can be written', sh('./large; echo more >> large; ./large; echo =$?'), good * 2 + '=0\n')
+    out = sh('xcc large.c -o own && ./own && ls -l own', 40); t.eq('compiled by xcc', out.split('\n')[0] + '\n', good)
+    x = Xdb(v, 'xdb own'); out = x('break far_away') + x('run') + x('stack'); t.ok('a debugger stops in code that was never used', re.search(r'#0\s+far_away', out) and re.search(r'#\d\s+main', out), out); x.end(); t.eq('and nothing of its breakpoints stays', sh('./own'), good)
+    t.ok('the file is as before', in_image(v, 'users/user/src/large')[0] == open(elf, 'rb').read() + b'more\n'); bad = novafs.view(v.image).check(); t.ok('the disk is in order', not bad, bad)
+def pattern_cases(n=6000, seed=1):
+    """(flags, pattern, text, begin, end): random patterns in the way of POSIX, and what they match, worked out with Python: the first place, and there the longest"""
+    r = random.Random(seed); out = []; sets = [('[ab]', '[ab]'), ('[^a]', '[^a]'), ('[b-d]', '[b-d]'), ('[[:digit:]]', '[0-9]'), ('[^[:alpha:]]', '[^A-Za-z]'), ('.', '[\\s\\S]')]
+    def make(depth, plain): # -> (POSIX, Python). plain: without REG_EXTENDED, where | + ? do not exist and ( ) { } need a backslash
+        parts = []; b = '\\' if plain else ''
+        for _ in range(r.randint(1, 3)):
+            k = r.random()
+            if k < .5 or not depth: c = r.choice('aabbc1'); p = (c, c)
+            elif k < .7: p = r.choice(sets)
+            else:
+                inner = [make(depth - 1, plain) for _ in range(1 if plain else r.randint(1, 3))]; p = (b + '(' + '|'.join(i[0] for i in inner) + b + ')', '(?:' + '|'.join(i[1] for i in inner) + ')')
+            k = r.random()
+            if k < .15: p = (p[0] + '*', p[1] + '*')
+            elif k < .3 and not plain: q = r.choice('+?'); p = (p[0] + q, p[1] + q)
+            elif k < .4: lo = r.randint(0, 2); q = r.choice(('%d' % (lo or 1), '%d,' % lo, '%d,%d' % (lo, lo + r.randint(1, 2)))); p = (p[0] + b + '{' + q + b + '}', p[1] + '{' + q + '}')
+            parts.append(p)
+        return ''.join(p[0] for p in parts), ''.join(p[1] for p in parts)
+    while len(out) < n:
+        plain = r.random() < .3; posix, python = make(2, plain); fold = r.random() < .2
+        if r.random() < .15: posix, python = '^' + posix, '\\A(?:' + python + ')'
+        if r.random() < .15: posix, python = posix + '$', python + '\\Z'
+        for _ in range(3):
+            text = ''.join(r.choice('aaabbbcd12' + 'AB' * fold) for _ in range(r.randint(0, 9))); ends = {}
+            def fits(i, j): ends[j] = ends.get(j) or re.compile('(?:%s)(?=[\\s\\S]{%d}\\Z)' % (python, len(text) - j), re.I if fold else 0); return ends[j].match(text, i)
+            out.append(((0 if plain else 1) | 2 * fold, posix, text, *next(((i, j) for i in range(len(text) + 1) for j in range(len(text), i - 1, -1) if fits(i, j)), (-1, -1))))
+    return out
+@group(90)
+def patterns(t):
+    """Regular expressions as POSIX wants them, compared with what Python finds, and lines for the log of the system: from both compilers."""
+    import xevcc; elf = TMP + '/patterns'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/patterns.c']), 0); good = lambda out: re.search(r'patterns: 6\d{3} cases, (\d\d) checks, 0 failed', out)
+    with open(TMP + '/patterns.txt', 'w', newline='\n') as f: f.writelines('%d\t%s\t%s\t%d\t%d\n' % c for c in pattern_cases())
+    v = t.vm(image=with_files('patterns', {'clang': elf, 'patterns.c': 'tools/xcc/patterns.c', 'cases': TMP + '/patterns.txt'}), cmdline='nogui', snapshot=False, smp=4); login(v, 'user', 'secret'); out = v.sh('cd /home/src; chmod 755 clang; ./clang cases', 60); t.ok('compiled by clang', good(out), out)
+    out = v.sh('dmesg | grep patterns'); t.ok('syslog() writes into the log of the system', re.search(r'patterns\[\d+\]: one line with 4711 and a word', out) and 'not this' not in out, out)
+    out = v.sh('xcc -o own patterns.c && ./own cases', 60); t.ok('compiled by xcc', good(out) and 'warning' not in out, out)
+@group(60)
+def faults(t):
+    """A program handles its own faults, with the registers and a stack for it, blocks signals, and knows where its stacks are: from both compilers."""
+    import xevcc; elf = TMP + '/faults'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-Wno-infinite-recursion', '-o', elf, 'tools/xcc/faults.c']), 0); good = lambda out: re.search(r'faults: (\d\d+) checks, 0 failed', out)
+    v = t.vm(image=with_files('faults', {'clang': elf, 'faults.c': 'tools/xcc/faults.c'}), cmdline='nogui', snapshot=False, smp=4); login(v, 'user', 'secret'); out = v.sh('cd /home/src; chmod 755 clang; ./clang', 30); t.ok('compiled by clang', good(out), out)
+    out = v.sh('xcc -o own faults.c && ./own', 40); t.ok('compiled by xcc', good(out) and 'warning' not in out, out)
+    for how in 'default', 'again', 'blocked', 'ignored', 'deep': out = v.sh('./clang %s; echo =$?' % how, 20); t.ok('it ends as it always did: ' + how, '=139' in out, out)
 
 @group(60)
 def mapping(t):

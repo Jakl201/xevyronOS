@@ -98,14 +98,19 @@ def lib_freetype(t):
     """FreeType: its regression tests, and letters that have to look like those that the FreeType inside Pillow draws on this computer."""
     ft = P + 'freetype/tests/'; fonts = [TMP + '/issue-1469-%d.ttf' % n for n in range(32764, 32768)]; subprocess.run([sys.executable, '-I', ROOT + '/' + ft + 'issue-1469/make-fonts.py'] + fonts, check=True, stdout=subprocess.DEVNULL)
     from PIL import ImageFont, __version__; face = ImageFont.load_default(20); face.path.seek(0); ttf = TMP + '/aileron.ttf'; open(ttf, 'wb').write(face.path.read())
-    progs = make(t, {'varc': ['@freetype/tests/varc/main.c'], 'reverse': ['@freetype/tests/outline-reverse/main.c'], 'i1469': ['@freetype/tests/issue-1469/main.c'], 'typeface': [ROOT + '/tools/xcc/typeface.c']}); tree = {**progs, **folder(ft + 'data', 'data'), **{'f%d.ttf' % i: f for i, f in enumerate(fonts)}, 'aileron.ttf': ttf, 'typeface.c': 'tools/xcc/typeface.c'}; v = user_vm(t, 'libft', tree)
+    import novafont, truefont; ours = truefont.write(TMP + '/truefont'); wrong = [] # the typefaces of the system as TrueType files: nothing may be lost on the way
+    for name, path in zip(truefont.FACES, ours):
+        f = novafont.FACES[name](); big = ImageFont.truetype(path, 1000, layout_engine=ImageFont.Layout.BASIC); pairs = ImageFont.truetype(path, 1000, layout_engine=ImageFont.Layout.RAQM); wide = lambda s: pairs.getlength(s)
+        wrong += [(name, chr(c)) for c, (a, _) in f['glyphs'].items() if abs(big.getlength(chr(c)) - max(0, round(a))) > 1] + [(name, chr(a) + chr(b)) for (a, b), k in f['kern'].items() if a in f['glyphs'] and b in f['glyphs'] and abs(wide(chr(a) + chr(b)) - wide(chr(a)) - wide(chr(b)) - k) > 1.01]
+    t.eq('our typefaces as TrueType: every width and every pair', wrong, [])
+    progs = make(t, {'varc': ['@freetype/tests/varc/main.c'], 'reverse': ['@freetype/tests/outline-reverse/main.c'], 'i1469': ['@freetype/tests/issue-1469/main.c'], 'typeface': [ROOT + '/tools/xcc/typeface.c']}); tree = {**progs, **folder(ft + 'data', 'data'), **{'f%d.ttf' % i: f for i, f in enumerate(fonts)}, 'aileron.ttf': ttf, 'typeface.c': 'tools/xcc/typeface.c', **{os.path.basename(p): p for p in ours}}; v = user_vm(t, 'libft', tree)
     for n, c in ('varc', 'export FREETYPE_TESTS_DATA_DIR=/home/src/data; ./varc'), ('outline-reverse', './reverse'), ('issue-1469', './i1469 f0.ttf f1.ttf f2.ttf f3.ttf'): out = v.sh(c + ' && echo all fine', 90); t.ok('its test ' + n, 'all fine' in out, out)
     word = 'Xevyron&@gS8'
-    for size in 13, 32, 90:
-        face = ImageFont.truetype(ttf, size, layout_engine=ImageFont.Layout.BASIC); lines = v.sh('./typeface aileron.ttf %d "%s"' % (size, word), 30).strip().split('\n'); t.ok('%d pixels: the font opens' % size, lines[0].startswith('Aileron Regular') and len(lines) == len(word) + 1, lines[0]); worst = 0; boxes = []
+    for ttf, name, size in [(ttf, 'Aileron Regular', n) for n in (13, 32, 90)] + [(ours[1], 'Xevyron Sans Regular', 13), (ours[3], 'Xevyron Sans SemiBold', 32), (ours[6], 'Xevyron Mono Bold', 90)]:
+        face = ImageFont.truetype(ttf, size, layout_engine=ImageFont.Layout.BASIC); lines = v.sh('./typeface %s %d "%s"' % (os.path.basename(ttf), size, word), 30).strip().split('\n'); at = '%s, %d pixels' % (name, size); t.ok(at + ': the font opens', lines[0].startswith(name + ':') and len(lines) == len(word) + 1, lines[0]); worst = 0; boxes = []
         for c, l in zip(word, lines[1:]):
             _, w, h, left, top, adv, *px = l.split(' '); mine = trimmed(int(w), int(h), bytes.fromhex(px[0])); mask, _ = face.getmask2(c, 'L'); his = trimmed(*mask.size, bytes(mask)); same = mine[:2] == his[:2]; boxes.append(same); worst = max([worst] + [abs(x - y) for x, y in zip(mine[2], his[2])]) if same else 255
-        t.ok('%d pixels: the letters have the same size as in Pillow' % size, all(boxes), boxes); t.ok('%d pixels: and every point the same grey' % size, worst <= 1, worst)
+        t.ok(at + ': the letters have the same size as in Pillow', all(boxes), boxes); t.ok(at + ': and every point the same grey', worst <= 1, worst)
     a = v.sh('./typeface aileron.ttf 32 Hello'); out = v.sh('xcc -s -o own typeface.c && ./own aileron.ttf 32 Hello', 60); t.eq('compiled by xcc it draws the same', out, a)
 
 # ---- pictures in the system: <picture.h>, made from the libraries ----

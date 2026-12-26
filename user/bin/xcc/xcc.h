@@ -38,6 +38,7 @@ void include_dir(const char *dir);
 void define(const char *text);              /* NAME or NAME=VALUE */
 NORETURN void fail_at(const struct token *at, const char *fmt, ...) PRINTF(2, 3);
 void warn_at(const struct token *at, const char *fmt, ...) PRINTF(2, 3);
+void stack_check(const struct token *at); /* everything that calls itself for the parts of a program asks here whether there is still room */
 void *zalloc(size_t n);
 char *text_of(const struct token *k);
 bool is(int punct);

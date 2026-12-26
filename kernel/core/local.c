@@ -20,8 +20,8 @@ struct local {
     struct packet *head, *tail;
     u32 used;
     struct waitq rq, wq;        /* for something in the queue, or somebody at the door; for room in the queue */
-    bool joined, rd_shut, wr_shut, marked;
-    char name[108];
+    bool joined, rd_shut, wr_shut, marked, lent;
+    char name[108];             /* lent: it is that of the listener this end was made for */
     u32 backlog, nwaiting;      /* backlog: 0 = does not listen */
     struct local *waiting, *wnext, *todo;
     struct localpeer me, other;
@@ -94,7 +94,7 @@ static void lo_release(struct file *f) {
 /* ---- sending and receiving ---- */
 static bool finished(const struct local *s) { return s->rd_shut || (s->joined && (!s->peer || s->peer->wr_shut)); }
 
-static i64 put(struct local *s, const u8 *data, size_t n, struct file **files, u32 nfiles, bool wait) {
+static i64 put(struct local *s, const u8 *data, size_t n, struct file **files, u32 nfiles, u64 until) { /* until: see file_until() */
     bool stream = s->kind == LOCAL_STREAM;
     size_t done = 0;
     int e;
@@ -106,8 +106,7 @@ static i64 put(struct local *s, const u8 *data, size_t n, struct file **files, u
         u32 room = to->used + COST < QUEUE_MAX ? QUEUE_MAX - to->used - COST : 0;
         size_t c = stream ? MIN(n - done, MIN(room, (u32)LOCAL_MAX)) : n;
         if (c > room || !room) { /* a message may be empty, but it takes memory all the same */
-            if (!wait) return done ? (i64)done : -EAGAIN;
-            if ((e = wq_wait(&to->wq, FOREVER))) return done ? (i64)done : e;
+            if ((e = wait_until(&to->wq, until))) return done ? (i64)done : e;
             continue;
         }
         if (flying + nfiles > FLYING_MAX || queued + c > pmm_total() / 8) return done ? (i64)done : -ENOMEM;
@@ -135,7 +134,7 @@ static i64 put(struct local *s, const u8 *data, size_t n, struct file **files, u
 }
 
 /* files: room for LOCAL_FDS, *nfiles: how many have come. The caller has to give them back. NULL: they are closed */
-static i64 take(struct local *s, u8 *data, size_t n, struct file **files, u32 *nfiles, u32 *flags, bool wait) {
+static i64 take(struct local *s, u8 *data, size_t n, struct file **files, u32 *nfiles, u32 *flags, u64 until) {
     bool peek = *flags & LOCAL_PEEK;
     size_t done = 0;
     int e;
@@ -144,8 +143,7 @@ static i64 take(struct local *s, u8 *data, size_t n, struct file **files, u32 *n
     while (!s->head) {
         if (finished(s)) return 0;
         if (!s->joined) return -ENOTCONN;
-        if (!wait) return -EAGAIN;
-        if ((e = wq_wait(&s->rq, FOREVER))) return e;
+        if ((e = wait_until(&s->rq, until))) return e;
     }
     for (struct packet *p = s->head, *next; p; p = next) {
         size_t c = MIN(n - done, (size_t)(p->len - p->pos));
@@ -178,15 +176,22 @@ static i64 take(struct local *s, u8 *data, size_t n, struct file **files, u32 *n
     return (i64)done;
 }
 
-static ssize_t lo_read(struct file *f, void *buf, size_t n) { u32 fl = 0; return take(f->priv, buf, n, NULL, NULL, &fl, !(f->flags & O_NONBLOCK)); }
-static ssize_t lo_write(struct file *f, const void *buf, size_t n) { return put(f->priv, buf, n, NULL, 0, !(f->flags & O_NONBLOCK)); }
+static ssize_t lo_read(struct file *f, void *buf, size_t n) { u32 fl = 0; return take(f->priv, buf, n, NULL, NULL, &fl, file_until(f, f->wait_in)); }
+static ssize_t lo_write(struct file *f, const void *buf, size_t n) { return put(f->priv, buf, n, NULL, 0, file_until(f, f->wait_out)); }
 static int lo_poll(struct file *f) {
     struct local *s = f->priv;
     if (s->backlog) return s->waiting ? POLLIN : 0;
     return (s->head || finished(s) ? POLLIN : 0) | (s->joined && (!s->peer || (s->peer->used + COST < QUEUE_MAX / 2 && !s->wr_shut)) ? POLLOUT : 0) |
            (s->joined && !s->peer ? POLLHUP : 0);
 }
-static const struct file_ops local_ops = {.read = lo_read, .write = lo_write, .poll = lo_poll, .release = lo_release};
+static i64 lo_ready(struct file *f) { /* of a message only the next one */
+    struct local *s = f->priv;
+    i64 n = 0;
+    if (s->backlog) return -EINVAL;
+    for (struct packet *p = s->head; p; p = p->next) { n += p->len - p->pos; if (s->kind != LOCAL_STREAM) break; }
+    return n;
+}
+static const struct file_ops local_ops = {.read = lo_read, .write = lo_write, .poll = lo_poll, .release = lo_release, .ready = lo_ready};
 bool local_too_long(const struct file *f, size_t n) { return f->type == FT_LOCAL && n > LOCAL_MAX && ((struct local *)f->priv)->kind != LOCAL_STREAM; }
 
 /* ---- making and connecting ---- */
@@ -207,7 +212,7 @@ static void join(struct local *a, struct local *b) {
     a->other = b->me; b->other = a->me;
 }
 static struct local *find(const char *name) {
-    for (struct local *s = all; s; s = s->next) if (*s->name && s->me.uid == current->proc->cred.ruid && !strcmp(s->name, name)) return s;
+    for (struct local *s = all; s; s = s->next) if (*s->name && !s->lent && s->me.uid == current->proc->cred.ruid && !strcmp(s->name, name)) return s;
     return NULL;
 }
 static int enter(struct local *s, const char *name, bool wait) {
@@ -223,6 +228,8 @@ static int enter(struct local *s, const char *name, bool wait) {
             if (!c) return -ENOMEM;
             c->me = l->me;
             c->deny = l->deny;
+            strlcpy(c->name, l->name, sizeof c->name);
+            c->lent = true;
             join(s, c);
             while (*pp) pp = &(*pp)->wnext;
             *pp = c;
@@ -235,12 +242,11 @@ static int enter(struct local *s, const char *name, bool wait) {
         if (e) return e;
     }
 }
-static int let_in(struct local *l, struct file **out, bool wait) {
+static int let_in(struct local *l, struct file **out, u64 until) {
     int e;
     if (!l->backlog) return -EINVAL;
     while (!l->waiting) {
-        if (!wait) return -EAGAIN;
-        if ((e = wq_wait(&l->rq, FOREVER))) return e;
+        if ((e = wait_until(&l->rq, until))) return e;
     }
     struct local *c = l->waiting;
     if (!(*out = dress(c))) return -ENOMEM;
@@ -257,7 +263,7 @@ static i64 message(struct file *f, u64 u, bool send) {
     struct file *files[LOCAL_FDS];
     i32 fds[LOCAL_FDS];
     if (copy_from_user(&m, (void *)u, sizeof m)) return -EFAULT;
-    bool wait = !(f->flags & O_NONBLOCK) && !(m.flags & LOCAL_NOWAIT);
+    u64 until = m.flags & LOCAL_NOWAIT ? 0 : file_until(f, send ? f->wait_out : f->wait_in);
     struct local *s = f->priv;
     if (send && s->kind != LOCAL_STREAM && m.size > LOCAL_MAX) return -EMSGSIZE;
     size_t n = MIN(m.size, (u64)LOCAL_MAX); /* of a stream it may be less than asked for */
@@ -270,11 +276,11 @@ static i64 message(struct file *f, u64 u, bool send) {
     if (send) {
         if (copy_from_user(k, m.data, n)) r = -EFAULT;
         for (; !r && count < m.nfds; count++) { struct file *g = descriptor(fds[count]); if (!g) { r = -EBADF; break; } files[count] = file_get(g); }
-        if (!r && (n || s->kind != LOCAL_STREAM)) r = put(s, k, n, files, count, wait);
+        if (!r && (n || s->kind != LOCAL_STREAM)) r = put(s, k, n, files, count, until);
         for (u32 i = 0; i < count; i++) file_put(files[i]);
     } else {
         u32 fl = m.flags & LOCAL_PEEK, room = m.fds ? MIN(m.nfds, (u32)LOCAL_FDS) : 0, given = 0;
-        r = take(s, k, n, files, &count, &fl, wait);
+        r = take(s, k, n, files, &count, &fl, until);
         for (u32 i = 0; i < count; i++) {
             int fd = given < room ? fd_install(files[i]) : (file_put(files[i]), -1);
             if (fd >= 0) fds[given++] = fd; else fl |= LOCAL_FDS_LOST;
@@ -287,6 +293,13 @@ static i64 message(struct file *f, u64 u, bool send) {
     return r;
 }
 
+int local_name(struct file *f, bool peer, char out[108]) {
+    struct local *s = f->priv;
+    if (peer && !(s = s->peer)) return -ENOTCONN;
+    strlcpy(out, s->name, 108);
+    return 0;
+}
+int local_kind(struct file *f) { return ((struct local *)f->priv)->kind; }
 static bool known(u64 kind) { return kind == LOCAL_STREAM || kind == LOCAL_DGRAM || kind == LOCAL_SEQPACKET; }
 i64 local_call(int op, u64 a, u64 b, u64 c) {
     struct file *f, *g;
@@ -314,7 +327,7 @@ i64 local_call(int op, u64 a, u64 b, u64 c) {
     case LOCAL_BIND: r = *s->name || s->joined ? -EINVAL : find(name) ? -EADDRINUSE : 0; if (!r) strlcpy(s->name, name, sizeof s->name); break;
     case LOCAL_CONNECT: r = enter(s, name, !(f->flags & O_NONBLOCK)); break;
     case LOCAL_LISTEN: if (*s->name && !s->joined && s->kind != LOCAL_DGRAM) { s->backlog = (u32)CLAMP((i32)b, 1, 128); r = 0; } break;
-    case LOCAL_ACCEPT: r = let_in(s, &g, !(f->flags & O_NONBLOCK)); if (!r) r = fd_install(g); break;
+    case LOCAL_ACCEPT: r = let_in(s, &g, file_until(f, f->wait_in)); if (!r) r = fd_install(g); break;
     case LOCAL_SHUTDOWN:
         if (!s->joined) { r = -ENOTCONN; break; }
         if (b < 1 || b > 3) break;

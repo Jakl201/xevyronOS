@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 typedef struct xev_pthread *pthread_t;
-typedef struct { unsigned size; int detached; } pthread_attr_t;
+typedef struct { unsigned size; int detached; void *stack; } pthread_attr_t; /* stack: only from pthread_getattr_np() */
 typedef struct { volatile unsigned v; int kind, depth; pthread_t owner; } pthread_mutex_t;
 typedef int pthread_mutexattr_t, pthread_condattr_t, pthread_rwlockattr_t;
 struct xev_waiter;
@@ -25,6 +25,10 @@ __attribute__((noreturn)) void pthread_exit(void *result);
 pthread_t pthread_self(void);
 int pthread_equal(pthread_t a, pthread_t b);
 int pthread_attr_init(pthread_attr_t *a), pthread_attr_destroy(pthread_attr_t *a), pthread_attr_setstacksize(pthread_attr_t *a, size_t n), pthread_attr_setdetachstate(pthread_attr_t *a, int d);
+int pthread_attr_getstacksize(const pthread_attr_t *a, size_t *n), pthread_attr_getdetachstate(const pthread_attr_t *a, int *d), pthread_attr_getguardsize(const pthread_attr_t *a, size_t *n), pthread_attr_setguardsize(pthread_attr_t *a, size_t n); /* below every stack there is a page that nobody can use */
+int pthread_getattr_np(pthread_t t, pthread_attr_t *a), pthread_attr_getstack(const pthread_attr_t *a, void **lowest, size_t *n); /* where the stack of a thread is */
+int pthread_setname_np(pthread_t t, const char *name), pthread_getname_np(pthread_t t, char *name, size_t n); /* up to 15 letters */
+int pthread_atfork(void (*before)(void), void (*parent)(void), void (*child)(void)); /* nothing to do: there is no fork() */
 int pthread_mutexattr_init(pthread_mutexattr_t *a), pthread_mutexattr_settype(pthread_mutexattr_t *a, int kind), pthread_mutexattr_destroy(pthread_mutexattr_t *a);
 int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a), pthread_mutex_destroy(pthread_mutex_t *m), pthread_mutex_lock(pthread_mutex_t *m), pthread_mutex_trylock(pthread_mutex_t *m), pthread_mutex_unlock(pthread_mutex_t *m);
 int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a), pthread_cond_destroy(pthread_cond_t *c), pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m), pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until);

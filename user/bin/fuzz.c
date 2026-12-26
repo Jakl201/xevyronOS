@@ -61,6 +61,7 @@ static int child(u64 seed) { /* one batch; a crash of this process is fine, a cr
         u64 a = arg(), b = arg(), c = arg(), d = arg(), e = arg();
         if (n == SYS_write && a < 3) a = 9;                       /* keep the console readable */
         if (n == SYS_sleep) a &= 0xFFFFF;
+        if (n == SYS_ttyctl && (int)b == TTY_SETFG) c = victim > 0 ? (u64)victim : 0; /* whoever is named ends with the terminal: not the shell this was started from */
         if (n == SYS_debug) { /* only its own victim: whoever stops the program that watches this one waits for ever */
             if (victim <= 0) continue;
             b = (u64)victim;
@@ -81,6 +82,7 @@ static int child(u64 seed) { /* one batch; a crash of this process is fine, a cr
             if (!st) continue;
             a = (u64)short_thread; c = st + 16384 - 8;
         }
+        if (n == SYS_fault && a == FAULT_HANDLER && rnd(20)) continue; /* a handler that is none only ends in the next fault, over and over */
         if (n == SYS_threadptr && rnd(20)) continue; /* the library does not get far without it */
         if ((n == SYS_map || n == SYS_vm || n == SYS_local) && rnd(8)) a = plausible(n, &b, &c);
         else if (n == SYS_vm || n == SYS_local) { if (a <= LOCAL_PEER) continue; }

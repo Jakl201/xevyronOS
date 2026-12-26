@@ -41,7 +41,8 @@ static void find_core(struct thread *t) {
     }
     if (!best) return;
     best->resched = true;
-    if (best != me) cpu_kick(best);
+    mfence();
+    if (best != me && !best->looking) cpu_kick(best);
 }
 void thread_ready(struct thread *t) {
     u64 f = irq_save();
@@ -358,11 +359,27 @@ NORETURN void sched_start(void) {
     kernel_unlock();
     sched_idle();
 }
+/* Waking a core that sleeps takes much longer than what two threads do that hand each other small pieces of work. So a core whose last rest was a very short one looks for work
+ * for a moment before it sleeps. */
+#define LOOK_NS 50000
 NORETURN void sched_idle(void) { /* without the lock */
+    struct percpu *c = this_cpu(); /* an idle thread stays on its core */
+    c->rest_since = now_ns();
     for (;;) {
         cli();
-        if (need_resched) { kernel_lock(); schedule(); kernel_unlock(); sti(); }
-        else __asm__ volatile("sti; hlt");
+        if (c->resched) {
+            c->short_rest = now_ns() - c->rest_since < 2 * LOOK_NS;
+            kernel_lock(); schedule(); kernel_unlock();
+            c->rest_since = now_ns();
+            sti();
+        } else if (c->short_rest) {
+            c->looking = true;
+            sti();
+            while (!c->resched && now_ns() - c->rest_since < LOOK_NS) cpu_relax();
+            c->looking = false;
+            mfence(); /* who has set resched before this did not wake us */
+            if (!c->resched) c->short_rest = false;
+        } else __asm__ volatile("sti; hlt");
     }
 }
 

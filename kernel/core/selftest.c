@@ -71,6 +71,59 @@ static void test_vmspace(void) {
     vmspace_destroy(vs);
     CHECK(before - pmm_free_bytes() <= 4 * PAGE_SIZE);
 }
+/* Many changes in a small area, compared with a table that says what every page has to be. */
+static void test_mappings(void) {
+    enum { N = 200 };
+    static u8 is[N]; /* 0: nothing, otherwise the protection + 1 */
+    u64 before = pmm_free_bytes(), base = 0x10000000;
+    struct vmspace *vs = vmspace_create();
+    int wrong = 0;
+    memset(is, 0, sizeof is);
+    for (int round = 0; round < 6000 && !wrong; round++) {
+        u64 r = random_u64(), at = r % N, n = 1 + (r >> 8) % MIN(N - at, 1 + (r >> 16) % 24), a = base + at * PAGE_SIZE, len = n * PAGE_SIZE;
+        u32 prot = (u32)(r >> 32) % 4;
+        bool all = true, none = true;
+        for (u64 i = at; i < at + n; i++) { all &= is[i] != 0; none &= !is[i]; }
+        switch ((r >> 40) % 5) {
+        case 0: wrong += !!vm_map_anon(vs, a, len, prot) != none; if (none) memset(is + at, (int)prot + 1, n); break;
+        case 1: wrong += vm_map(vs, a, 1, len, prot, 7, NULL, 0, false) != (i64)a; memset(is + at, (int)prot + 1, n); break;
+        case 2: wrong += vm_unmap(vs, a, len) != 0; memset(is + at, 0, n); break;
+        case 3: wrong += !vm_protect(vs, a, len, prot) != all; if (all) memset(is + at, (int)prot + 1, n); break;
+        case 4: wrong += vm_fault(vs, a, 2) != (is[at] && (is[at] - 1) & VMA_W); break;
+        }
+        u64 k = (r >> 48) % N;
+        wrong += vm_range_ok(vs, base + k * PAGE_SIZE, 1, 0) != !!is[k] || (is[k] && vm_range_ok(vs, base + k * PAGE_SIZE, PAGE_SIZE, VMA_W) != !!((is[k] - 1) & VMA_W));
+        if (round % 16 == 0) wrong += !vm_sound(vs);
+    }
+    CHECK(!wrong);
+    /* A free place: the first one that is large enough, with a page between it and its neighbours */
+    static u64 where[300];
+    for (int i = 0; i < 300; i++) { where[i] = vm_map_anon(vs, 0, PAGE_SIZE, VMA_R); wrong += i && where[i] != where[i - 1] + 2 * PAGE_SIZE; }
+    CHECK(!vm_unmap(vs, where[100], PAGE_SIZE) && !vm_unmap(vs, where[200], 3 * PAGE_SIZE));
+    CHECK(vm_map_anon(vs, 0, 2 * PAGE_SIZE, VMA_R) == where[200] && vm_map_anon(vs, 0, PAGE_SIZE, VMA_R) == where[100] && vm_map_anon(vs, 0, PAGE_SIZE, VMA_R) == where[299] + 2 * PAGE_SIZE);
+    /* The same against a plain walk, with mappings and holes of many sizes */
+    static u8 used[4096];
+    memset(used, 0, sizeof used);
+    struct vmspace *w = vmspace_create();
+    u64 low = vm_map_anon(w, 0, PAGE_SIZE, VMA_R);
+    used[0] = 1;
+    for (int round = 0; round < 3000 && !wrong; round++) {
+        u64 r = random_u64(), n = 1 + (r >> 8) % 12, at = 0, free = 0;
+        if (r % 3) { at = (r >> 16) % (N * 4); wrong += vm_unmap(w, low + at * PAGE_SIZE, n * PAGE_SIZE) != 0; memset(used + at, 0, n); continue; }
+        for (at = 0; at < 4000; at++) { /* n free pages from here on, a free one in front of them unless they are the first, and one behind */
+            if (at && used[at - 1]) continue;
+            for (free = 0; free <= n && !used[at + free]; free++) {}
+            if (free > n) break;
+        }
+        wrong += vm_map_anon(w, 0, n * PAGE_SIZE, VMA_R) != low + at * PAGE_SIZE;
+        memset(used + at, 1, n);
+    }
+    CHECK(!wrong && vm_sound(w));
+    vmspace_destroy(w);
+    CHECK(!wrong && vm_sound(vs));
+    vmspace_destroy(vs);
+    CHECK(before - pmm_free_bytes() <= 16 * PAGE_SIZE);
+}
 static struct mutex mtx;
 static struct waitq wq;
 static volatile int counter, running;
@@ -152,7 +205,7 @@ static void test_fs(const char *dir) {
 
 int selftest_run(void) {
     static const struct { const char *name; void (*fn)(void); } tests[] = {
-        {"format", test_format}, {"pmm", test_pmm}, {"heap", test_heap}, {"vmm", test_vmm}, {"vmspace", test_vmspace}, {"threads", test_threads}, {"mouse", test_mouse},
+        {"format", test_format}, {"pmm", test_pmm}, {"heap", test_heap}, {"vmm", test_vmm}, {"vmspace", test_vmspace}, {"mappings", test_mappings}, {"threads", test_threads}, {"mouse", test_mouse},
     };
     for (u32 i = 0; i < ARRAY_LEN(tests); i++) {
         int before = failed;

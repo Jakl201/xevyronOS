@@ -195,12 +195,131 @@ struct file *file_new(u32 type, u32 flags, const struct file_ops *ops, void *pri
     return f;
 }
 struct file *file_get(struct file *f) { f->refs++; return f; }
+
+/* Locks hold back only those who ask for one. They belong to the open file, so everybody who has got a descriptor of it from somebody else has the same one. */
+enum { SHARED = 1, ALONE = 2, AT_ONCE = 4, GIVE_BACK = 8 };
+static struct waitq lock_q; /* one for all files: whoever is woken looks again */
+static void unlock(struct file *f) {
+    if (!f->lock) return;
+    for (struct file **pp = &f->inode->locks; *pp; pp = &(*pp)->lnext) if (*pp == f) { *pp = f->lnext; break; }
+    f->lock = 0;
+    wq_wake_all(&lock_q);
+}
+static bool locked_out(struct file *f, u32 want) {
+    for (struct file *g = f->inode->locks; g; g = g->lnext) if (g != f && (want == ALONE || g->lock == ALONE)) return true;
+    return false;
+}
+int file_lock(struct file *f, u32 how) {
+    u32 want = how & ~(u32)AT_ONCE;
+    if (!f->inode || (want != SHARED && want != ALONE && want != GIVE_BACK)) return -EINVAL;
+    unlock(f); /* also to change it: two that both wait for the other's one to go would wait for ever */
+    if (want == GIVE_BACK) return 0;
+    while (locked_out(f, want)) {
+        int e = how & AT_ONCE ? -EAGAIN : wq_wait(&lock_q, FOREVER);
+        if (e) return e;
+    }
+    unlock(f); /* another thread may have got one with the same descriptor */
+    f->lock = want;
+    f->lnext = f->inode->locks;
+    f->inode->locks = f;
+    return 0;
+}
+
+/* Locks on parts, as POSIX wants them. Those of one process never overlap, and what touches and is of the same kind is one. */
+struct range { struct range *next; struct proc *who; u64 from, last; u32 how; };
+#define RANGES_MAX 1024 /* of one process */
+static struct range *in_the_way(const struct inode *i, const struct proc *p, u64 from, u64 last, u32 want) {
+    for (struct range *r = i->ranges; r; r = r->next) if (r->who != p && r->from <= last && r->last >= from && (want == ALONE || r->how == ALONE)) return r;
+    return NULL;
+}
+static void range_set(struct inode *i, struct proc *p, u64 from, u64 last, u32 how, struct range *spare[2]) { /* one of spare is used where a lock falls into two, the other one for the new one */
+    for (struct range **pp = &i->ranges, *r; (r = *pp);) {
+        bool same = r->how == how && (last == ~0ull || r->from <= last + 1) && (!from || r->last >= from - 1);
+        if (r->who != p || (!same && (r->from > last || r->last < from))) { pp = &r->next; continue; }
+        if (same) { from = MIN(from, r->from); last = MAX(last, r->last); }
+        else if (r->from < from && r->last > last) {
+            struct range *n = spare[0];
+            spare[0] = NULL;
+            *n = *r;
+            n->from = last + 1;
+            r->last = from - 1;
+            r->next = n;
+            p->nranges++;
+            break; /* nothing else can be there */
+        }
+        else if (r->from < from) { r->last = from - 1; pp = &r->next; continue; }
+        else if (r->last > last) { r->from = last + 1; pp = &r->next; continue; }
+        *pp = r->next;
+        kfree(r);
+        p->nranges--;
+    }
+    if (how != GIVE_BACK) {
+        struct range *n = spare[1];
+        spare[1] = NULL;
+        *n = (struct range){i->ranges, p, from, last, how};
+        i->ranges = n;
+        p->nranges++;
+    }
+    wq_wake_all(&lock_q);
+}
+void file_ranges_end(struct file *f, struct proc *p) { if (p->nranges && f->inode && f->inode->ranges) range_set(f->inode, p, 0, ~0ull, GIVE_BACK, NULL); }
+static bool in_a_circle(const struct proc *me, const struct proc *p) { /* p waits for one that waits for one ... that waits for me */
+    for (int n = 0; p && n < 64; n++) { if (p == me) return true; p = p->waits_for ? proc_find(p->waits_for) : NULL; }
+    return false;
+}
+int file_range(struct file *f, struct filerange *k) {
+    struct proc *p = current->proc;
+    struct inode *i = f->inode;
+    u32 want = k->how & ~(u32)(AT_ONCE | RANGE_ASK), mode = f->flags & O_ACCMODE;
+    u64 last = k->size ? k->from + k->size - 1 : ~0ull;
+    struct range *spare[2], *r;
+    int e = 0;
+    if (!i || f->type != FT_FILE || (want != SHARED && want != ALONE && want != GIVE_BACK)) return -EINVAL;
+    if (last < k->from) return -EOVERFLOW;
+    if (k->how & RANGE_ASK) {
+        r = want == GIVE_BACK ? NULL : in_the_way(i, p, k->from, last, want);
+        *k = r ? (struct filerange){r->from, r->last == ~0ull ? 0 : r->last - r->from + 1, r->how, r->who->pid} : (struct filerange){k->from, k->size, GIVE_BACK, 0};
+        return 0;
+    }
+    if (want == (mode == O_RDONLY ? ALONE : mode == O_WRONLY ? SHARED : 0u)) return -EBADF;
+    if (want != GIVE_BACK && p->nranges + 2 > RANGES_MAX) return -ENOLCK;
+    spare[0] = kmalloc(sizeof *r);
+    spare[1] = kmalloc(sizeof *r);
+    if (!spare[0] || !spare[1]) e = -ENOMEM;
+    while (!e && want != GIVE_BACK && (r = in_the_way(i, p, k->from, last, want))) {
+        if (k->how & AT_ONCE) { e = -EAGAIN; break; }
+        if (in_a_circle(p, r->who)) { e = -EDEADLK; break; }
+        p->waits_for = r->who->pid;
+        e = wq_wait(&lock_q, FOREVER);
+        p->waits_for = 0;
+    }
+    if (!e) range_set(i, p, k->from, last, want, spare);
+    kfree(spare[0]);
+    kfree(spare[1]);
+    return e;
+}
+i64 file_ready(struct file *f) {
+    if (f->ops && f->ops->ready) return f->ops->ready(f);
+    if (f->ops || !f->inode || f->type != FT_FILE) return -ENOTTY;
+    return f->pos < f->inode->size ? (i64)(f->inode->size - f->pos) : 0;
+}
+struct file *file_reader(struct file *f) {
+    struct file *r = file_new(FT_FILE, O_RDONLY, NULL, f->priv);
+    if (!r) return NULL;
+    fs_lock(f->inode->fs);
+    r->inode = f->inode;
+    inode_ref(r->inode);
+    fs_unlock(f->inode->fs);
+    return r;
+}
 void file_put(struct file *f) {
     if (--f->refs) { if (f->type == FT_LOCAL && f->flying == f->refs) local_only_flying(); return; }
+    unlock(f);
     if (f->ops && f->ops->release) f->ops->release(f);
     if (f->inode) {
         struct fs *fs = f->inode->fs;
         fs_lock(fs);
+        if ((f->flags & O_ACCMODE) != O_RDONLY) f->inode->writers--;
         inode_put(f->inode);
         fs_unlock(fs);
     }
@@ -236,42 +355,52 @@ int vfs_open(const char *given, u32 flags, struct file **out) {
         if (i->type == FT_DIR && (wr || (flags & O_TRUNC))) e = -EISDIR;
         else if (!made && !may(i, want)) e = -EACCES;
         else if (i->type != FT_DIR && (flags & O_DIRECTORY)) e = -ENOTDIR;
+        else if (wr && i->running) e = -ETXTBSY;
         else if ((flags & O_TRUNC) && wr && i->type == FT_FILE && i->size) e = resize(i, 0);
         if (!e && wr && i->own.mode & S_SETUID && i->type == FT_FILE) { struct owner o = i->own; o.mode &= ~(u32)S_SETUID; e = fs->ops->chown(i, &o); } /* it is not the same program any more */
         struct file *f = e ? NULL : file_new(i->type, flags, i->type == FT_CHAR ? i->dev : NULL, i->priv);
         if (!e && !f) e = -ENOMEM;
         if (!e && i->type == FT_DIR) { if (!(f->path = kstrdup(given))) { kfree(f); e = -ENOMEM; } }
         if (e) inode_put(i);
-        else { f->inode = i; *out = f; }
+        else { f->inode = i; i->writers += wr; *out = f; }
     }
     fs_unlock(fs);
+    if (!e && (*out)->inode->map && (flags & O_ACCMODE) != O_RDONLY) program_tidy();
     return e;
 }
 
-ssize_t file_read(struct file *f, void *buf, size_t n) {
+u64 file_until(const struct file *f, u32 ms) { return f->flags & O_NONBLOCK ? 0 : ms ? now_ns() + (u64)ms * 1000000 : FOREVER; }
+int wait_until(struct waitq *q, u64 until) { int e = until ? wq_wait(q, until) : -EAGAIN; return e == -ETIMEDOUT ? -EAGAIN : e; }
+
+/* At a place of its own, or where the descriptor stands: then `at` is &f->pos and moves on */
+ssize_t file_read_at(struct file *f, void *buf, size_t n, u64 *at) {
     if ((f->flags & O_ACCMODE) == O_WRONLY) return -EBADF;
+    if (f->ops && at != &f->pos) return -ESPIPE;
     if (f->ops) return f->ops->read ? f->ops->read(f, buf, n) : -EINVAL;
     if (f->type != FT_FILE) return -EISDIR;
     struct fs *fs = f->inode->fs;
     fs_lock(fs);
-    ssize_t r = fs->gone ? -EIO : fs->ops->read(f->inode, buf, n, f->pos);
-    if (r > 0) { filemap_read_locked(f->inode, buf, (size_t)r, f->pos); f->pos += (u64)r; }
+    ssize_t r = fs->gone ? -EIO : fs->ops->read(f->inode, buf, n, *at);
+    if (r > 0) { filemap_read_locked(f->inode, buf, (size_t)r, *at); *at += (u64)r; }
     fs_unlock(fs);
     return r;
 }
-ssize_t file_write(struct file *f, const void *buf, size_t n) {
+ssize_t file_read(struct file *f, void *buf, size_t n) { return file_read_at(f, buf, n, &f->pos); }
+ssize_t file_write_at(struct file *f, const void *buf, size_t n, u64 *at) {
     if ((f->flags & O_ACCMODE) == O_RDONLY) return -EBADF;
+    if (f->ops && at != &f->pos) return -ESPIPE;
     if (f->ops) return f->ops->write ? f->ops->write(f, buf, n) : -EINVAL;
     if (f->type != FT_FILE) return -EISDIR;
     struct fs *fs = f->inode->fs;
     fs_lock(fs);
-    if (f->flags & O_APPEND) f->pos = f->inode->size;
-    if (f->pos > f->inode->size) filemap_grow_locked(f->inode, f->inode->size);
-    ssize_t r = fs->gone ? -EIO : fs->ops->write(f->inode, buf, n, f->pos);
-    if (r > 0) { filemap_written_locked(f->inode, buf, (size_t)r, f->pos); f->pos += (u64)r; f->inode->mtime = realtime(); }
+    if (f->flags & O_APPEND && at == &f->pos) *at = f->inode->size;
+    if (*at > f->inode->size) filemap_grow_locked(f->inode, f->inode->size);
+    ssize_t r = fs->gone ? -EIO : fs->ops->write(f->inode, buf, n, *at);
+    if (r > 0) { filemap_written_locked(f->inode, buf, (size_t)r, *at); *at += (u64)r; f->inode->mtime = realtime(); }
     fs_unlock(fs);
     return r;
 }
+ssize_t file_write(struct file *f, const void *buf, size_t n) { return file_write_at(f, buf, n, &f->pos); }
 i64 file_seek(struct file *f, i64 off, int whence) {
     bool sized = f->ops && f->ops->size;
     if (!sized && (!f->inode || (f->type != FT_FILE && f->type != FT_DIR))) return -ESPIPE;
@@ -358,6 +487,7 @@ int vfs_unlink(const char *given, bool want_dir) {
         inode_put(dir);
     }
     fs_unlock(fs);
+    program_tidy();
     return e;
 }
 int vfs_rename(const char *given, const char *given_to) {
@@ -398,6 +528,7 @@ int vfs_rename(const char *given, const char *given_to) {
         inode_put(d1);
     }
     fs_unlock(fs);
+    program_tidy();
 out:
     kfree(from);
     return e;
@@ -412,7 +543,7 @@ int vfs_truncate(const char *given, u64 size) {
     struct inode *i;
     fs_lock(fs);
     e = walk(fs, rest, &i, NULL);
-    if (!e) { e = i->type != FT_FILE ? -EISDIR : !may(i, S_IW) ? -EACCES : resize(i, size); inode_put(i); }
+    if (!e) { e = i->type != FT_FILE ? -EISDIR : !may(i, S_IW) ? -EACCES : i->running ? -ETXTBSY : resize(i, size); inode_put(i); }
     fs_unlock(fs);
     return e;
 }
@@ -533,13 +664,35 @@ int file_path(struct file *f, char out[PATH_MAX]) {
     strlcpy(out, f->path, PATH_MAX);
     return 0;
 }
-int vfs_program(const char *path, u8 **data, size_t *size, struct owner *own) {
+#define LARGE_PROGRAM (4u << 20)
+/* The beginning of a large program, which nobody can change from now on. NULL: it has to be read as a whole */
+static struct filemap *show_program(struct file *f, u8 *page) {
+    struct inode *i = f->inode;
+    u64 at = 0;
+    if (file_read_at(f, page, PAGE_SIZE, &at) != PAGE_SIZE || !elf_mappable(page, i->size)) return NULL;
+    struct filemap *m = filemap_open(i);
+    if (!m) return NULL;
+    i->running++; /* first of all: from here on nobody can begin to write */
+    bool ok = !i->writers;
+    for (struct vma *v = m->vmas; v; v = v->mnext) if (v->shared && v->max & VMA_W) ok = false;
+    if (ok && !filemap_flush(m, false)) return m; /* what was written before is not to be noticed later */
+    i->running--;
+    filemap_put(m);
+    return NULL;
+}
+int vfs_program(const char *path, u8 **data, size_t *size, struct owner *own, struct filemap **map) {
     struct file *f;
     int e = vfs_open(path, O_RDONLY | O_EXEC_, &f);
     if (e) return e;
     if (f->type != FT_FILE) { file_put(f); return -EACCES; }
     *own = f->inode->own;
     size_t n = f->inode->size, got = 0;
+    *map = NULL;
+    if (n >= LARGE_PROGRAM && strncmp(path, "/volumes/", 9)) { /* a stick can be pulled out */
+        if (!(*data = kmalloc(PAGE_SIZE))) { file_put(f); return -ENOMEM; }
+        if ((*map = show_program(f, *data))) { *size = n; file_put(f); return 0; }
+        kfree(*data);
+    }
     u8 *buf = kmalloc(n + 1);
     if (!buf) { file_put(f); return -ENOMEM; }
     while (got < n) {

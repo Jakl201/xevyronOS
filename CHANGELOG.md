@@ -1,5 +1,116 @@
 # Changelog
 
+## Not finished yet
+
+The next part of Firefox is its large library. It is one program now, with its own files beside it. It loads pages from the web, runs their scripts and saves a picture of them. **Firefox cannot be used as a browser yet**: it has no windows.
+
+- **The disk image for QEMU has 1 GB** instead of 256 MB. `python build.py` copies an image that is smaller into a new one, with all accounts, files, rights and times, compares everything, and keeps the old one as `xevyron-before-1024MB.img`. An image with damage is left as it is, and a larger one keeps its size. Before, another size in `tools/mkimage.py` would have replaced the image and deleted what was in it.
+
+- **`python tools/mozilla_large.py`** reads how the library is made, runs the scripts that make parts of it, counts what compiles for Xevyron OS (all 2,954 files in C and C++ and all 566 packages in Rust), and with `build` links it to one program of 184 MB, and with `pack` puts its pages, scripts and settings beside it. It needs `cbindgen`. What is missing is in [docs/PORTING.md](docs/PORTING.md#the-large-library).
+- **`widget/xevyron`** in the patch for Mozilla's source connects Firefox to the system, for now without windows, as with `--headless`; `gfxXevyronPlatform` gives it typefaces.
+- **`python tools/truefont.py FOLDER`** writes the typefaces of the system as TrueType files, for programs from elsewhere: Xevyron Sans and Xevyron Mono.
+- **`python tools/mozilla.py --unpack`** now unpacks what the library needs too: about 200,000 files with 2.3 GB.
+- **For programs:** `<pwd.h>`, `<grp.h>`, `<net/if.h>`, `<sys/errno.h>` and `<dlfcn.h>` (whose functions fail, there are no shared libraries); `pipe2`, `gettid`, `strptime`, `timeradd` and its like, `struct sockaddr_in6`, `program_invocation_name`; `fcntl(fd, F_DUPFD_RDONLY, 0)`, a new descriptor for the same contents that can only read; `getprusage`, the time and memory of another process; `<ifaddrs.h>` with `getifaddrs`, the addresses of the network cards; and `CLOCK_BOOTTIME`.
+- **`tools/xevrust.py` and `tools/mozilla.py`:** after a change of the standard library, or of a package that comes with Mozilla's source, cargo used what it had made before. It makes the packages again now, also with a newer cargo, which keeps its notes elsewhere.
+
+## 0.17 (2026-12-26)
+
+NSS, the library with which Firefox encrypts connections, checks certificates and keeps passwords, works on Xevyron OS. **Firefox itself still does not run**; [docs/PORTING.md](docs/PORTING.md) says what is still between here and Firefox. NSS is not part of the system: it is built from Mozilla's source.
+
+### Added
+
+- **`python tools/mozilla.py --nss`** builds NSS of Firefox 153.9 ESR as 30 libraries and 73 programs, and **`python tools/mozilla_tests.py nss`** runs its tests inside Xevyron OS.
+- **Locks on parts of a file:** `fcntl` with `F_SETLK`, `F_SETLKW` and `F_GETLK`, also between programs. Databases such as SQLite need them.
+- **Regular expressions** for programs in C: `<regex.h>` with `regcomp` and `regexec`
+- `<syslog.h>`, whose lines appear in `dmesg`, `fchdir`, `<alloca.h>` and `<memory.h>`
+
+### Changed
+
+- **Programs that ask for memory get it faster.** Pages that have just become free are used again first. In a virtual machine this was 32 times as fast in a test that takes and gives back 1 MB again and again, and pauses of up to 0.15 s with eight programs at once are gone.
+- **Asking for the time does not wait for other programs any more.** With eight programs at once it is seven times as fast.
+
+### Fixed
+
+- `PR_LoadLibrary` of NSPR gave back something for a library that does not exist, instead of an error.
+
+Programs made for older versions run unchanged.
+
+## 0.16 (2026-12-26)
+
+NSPR, the layer between Firefox and the system it runs on, works on Xevyron OS: files, threads, locks, connections, starting programs. **Firefox itself still does not run**; [docs/PORTING.md](docs/PORTING.md) says what is still between here and Firefox. NSPR is not part of the system either: it is built from Mozilla's source.
+
+### Added
+
+- **`python tools/mozilla.py --nspr`** builds NSPR 4 of Firefox 153.9 ESR as libraries, and **`python tools/mozilla_tests.py nspr`** runs its own tests inside Xevyron OS.
+- **Locks on files:** `flock`, also between programs
+- **Semaphores between programs:** `sem_open` with a name, `sem_init` for shared memory and for files that several programs have in memory. Waiting for such an address (`futex`) works across programs.
+- **Descriptors can be marked for the next program** with `fcntl(fd, F_SETFD, 0)`. Without the mark nothing changes: a program is handed only what it is given.
+- `O_SYNC`, `ioctl(FIONREAD)`, `SO_LINGER`, `F_DUPFD_CLOEXEC`, `uname`, `gethostbyaddr`, `getnameinfo`, `getprotobyname`, `getprotobynumber` and `AI_CANONNAME`
+
+### Changed
+
+- A program can have 1,024 files open instead of 256; `FD_SETSIZE` is 1,024 as well.
+- The name of the computer itself leads to 127.0.0.1, and so does a connection to 0.0.0.0. Before, the first was asked of the name server, and the second was refused.
+- `fcntl(fd, F_GETFD)` says how it is: every new descriptor has `FD_CLOEXEC`.
+
+### Fixed
+
+- Cinema often left out the third picture of a film, because the sound card takes its first pieces all at once and the clock of the film jumped ahead.
+
+Programs made for older versions run unchanged.
+
+## 0.15 (2026-12-26)
+
+SpiderMonkey, the engine for scripts in Firefox, runs on Xevyron OS as a program for the Terminal, with its compilers for JavaScript and WebAssembly. **Firefox itself does not run yet**, and neither do VLC and GIMP; [docs/PORTING.md](docs/PORTING.md) says what is still between here and Firefox. The engine is not part of the system and not in a package: it is built from Mozilla's source with a tool of its own.
+
+### Added
+
+- **`tools/mozilla.py`** builds the program `js` from the source archive of Firefox 153.9 ESR, and **`tools/mozilla_tests.py`** runs Mozilla's own tests of it inside Xevyron OS.
+- **Programs can handle their own faults:** `sigaction` for `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE` and `SIGTRAP`, `sigaltstack`, `pthread_sigmask`, and the registers in `<ucontext.h>`. Signals from other programs are still missing.
+- For programs in C: `<malloc.h>` with `malloc_usable_size` and `memalign`, `<sys/resource.h>`, `tzset` with `tzname`, `timezone` and `daylight`, and `tm_zone`
+
+### Changed
+
+- **Large programs start at once.** From 4 MB on they are not read as a whole any more; only the pages they use are, and all that run the same one share them. A program of 34 MB started in 440 ms before and in 3 ms now. Its file cannot be written while it runs (`ETXTBSY`), but deleted or replaced.
+- **Threads and programs that hand each other small pieces of work are up to 15 times faster**, because a processor core looks for more work for a moment before it sleeps. A letter through a pipe and back takes 4 µs instead of 55, in a virtual machine.
+- A program can have thousands of pieces of memory without getting slow, and 2,048 threads instead of 256.
+- `calloc` takes memory only for what is used, also for large blocks.
+- What a program ends with after a fault follows the usual numbers: 132 for an unknown instruction, 136 for a division by zero, 139 for memory that is not its own.
+- `strftime` with `%Z` knows the names of summer time for the zones that are called by name, such as `CET`.
+
+### Fixed
+
+- `xcc` ended with a segmentation fault for an expression of many thousand parts. It says now that this is too much.
+
+Programs made for older versions run unchanged.
+
+## 0.14 (2026-12-24)
+
+Rust. Programs in Rust can be made for Xevyron OS, with the whole standard library and with cargo. This was the last of the six steps that prepare VLC, GIMP and Firefox. **None of the three runs yet**; [docs/PORTING.md](docs/PORTING.md) says what is still between here and Firefox.
+
+### Added
+
+- **`tools/xevrust.py`**, rustc and cargo for Xevyron OS on another computer: `python tools/xevrust.py -o hello hello.rs` or `python tools/xevrust.py cargo build --release`. Packages may contain C and C++.
+- The standard library of Rust 1.103 (a nightly version) for Xevyron OS: files, processes, threads, connections, local sockets, time, and panics that unwind and show the way there. The changes it needed are one patch in `third_party/config/rust`.
+- For programs in C: semaphores (`<semaphore.h>`), `posix_spawn_file_actions_addchdir`, `getsockname`, `getpeername`, `MSG_PEEK`, `SO_ERROR`, `SO_TYPE`, `SO_SNDTIMEO`, `arc4random_buf`, `arc4random_uniform`
+
+### Changed
+
+- `connect` on a socket with `O_NONBLOCK` returns at once with `EINPROGRESS`; `poll` tells when it is done.
+- `pread` and `pwrite` are calls of the system now and leave the position of the file alone, also when several threads use one descriptor.
+- `bind` refuses an address that the computer does not have.
+- `poll` reports `POLLNVAL` for a descriptor that is not open and passes over negative ones.
+- The tests also run with QEMU 11.2 for Windows, which comes without the file for the settings of the firmware.
+
+### Fixed
+
+- **Security: any program could end any other**, also those of the system and of other users, even an application without a single permission. It made a terminal of its own, named the other program as the one in front of it, and closed the terminal. All versions before this one are affected. Now a program can only name what it could end anyway.
+- **On computers with an AMD processor programs did not start** under hardware virtualization: the first one ended with a fault of the kernel. All versions before this one are affected, and most likely real computers with these processors as well.
+- Waiting for a time centuries away (`pthread_cond_timedwait` and others) ended at once instead of waiting.
+- `select` reports a descriptor that is not open as an error instead of as ready.
+
+Programs made for older versions run unchanged.
+
 ## 0.13 (2026-12-24)
 
 Encrypted connections. `https` works, and with it most addresses of the web can be reached. **VLC, GIMP and Firefox do not run yet**; [docs/PORTING.md](docs/PORTING.md) says what is missing.

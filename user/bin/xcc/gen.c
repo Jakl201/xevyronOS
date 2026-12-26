@@ -245,6 +245,7 @@ static void branch(struct node *n, int l_false) { /* goes on when n is true */
 }
 static void gen(struct node *n) {
     int l1, l2;
+    stack_check(n->at);
     switch (n->kind) {
     case N_NOP: return;
     case N_NUM: number_to_rax(n->val); return;
@@ -357,6 +358,7 @@ static int goto_label(struct name *n, struct token *at, bool def) {
     return gotos[i].l;
 }
 static void gen_stmt(struct node *n) {
+    stack_check(n->at);
     if (n->kind != N_BLOCK && n->kind != N_CASE && n->kind != N_LABEL && n->kind != N_NOP) mark(n->at);
     switch (n->kind) {
     case N_NOP: return;

@@ -14,27 +14,33 @@ struct sockaddr_storage { sa_family_t ss_family; char data[126]; };
 #define AF_UNIX 1
 #define AF_INET 2
 #define AF_INET6 10
+#define PF_UNSPEC AF_UNSPEC
 #define PF_INET AF_INET
+#define PF_INET6 AF_INET6
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOCK_SEQPACKET 5
 #define SOCK_NONBLOCK 0x800
-#define SOCK_CLOEXEC 0x80000 /* is always so: only what posix_spawn() names is handed on */
+#define SOCK_CLOEXEC 0x80000 /* is always so: only what posix_spawn() names is handed on, and what fcntl(F_SETFD) allows */
 #define AF_LOCAL AF_UNIX
 #define PF_UNIX AF_UNIX
 #define PF_LOCAL AF_UNIX
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2
+#define SO_TYPE 3
 #define SO_ERROR 4
 #define SO_BROADCAST 6
+#define SO_SNDBUF 7 /* these two have a fixed size: another one can be asked for, and getsockopt() says what it really is */
+#define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
+#define SO_LINGER 13 /* struct linger. Without it close() returns at once, and what was not sent yet is sent in the background */
 #define SO_PEERCRED 17 /* struct ucred, AF_UNIX only */
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
 #define SHUT_RD 0
 #define SHUT_WR 1
 #define SHUT_RDWR 2
-#define MSG_PEEK 2 /* AF_UNIX only, otherwise ENOSYS */
+#define MSG_PEEK 2
 #define MSG_CTRUNC 8
 #define MSG_TRUNC 0x20
 #define MSG_DONTWAIT 0x40
@@ -43,6 +49,7 @@ struct sockaddr_storage { sa_family_t ss_family; char data[126]; };
 #define SCM_RIGHTS 1 /* descriptors, up to 64 with one message */
 struct msghdr { void *msg_name; socklen_t msg_namelen; struct iovec *msg_iov; size_t msg_iovlen; void *msg_control; size_t msg_controllen; int msg_flags; };
 struct cmsghdr { size_t cmsg_len; int cmsg_level, cmsg_type; };
+struct linger { int l_onoff, l_linger; }; /* how many seconds close() may wait for that. 0: it is thrown away, and the connection ends at once */
 struct ucred { pid_t pid; uid_t uid; gid_t gid; };
 #define CMSG_ALIGN(n) (((n) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
 #define CMSG_DATA(c) ((unsigned char *)((struct cmsghdr *)(c) + 1))
@@ -54,9 +61,10 @@ int socketpair(int family, int kind, int protocol, int fd[2]), accept4(int fd, s
 ssize_t sendmsg(int fd, const struct msghdr *m, int flags), recvmsg(int fd, struct msghdr *m, int flags);
 #define SOMAXCONN 16
 int socket(int family, int kind, int protocol), connect(int fd, const struct sockaddr *a, socklen_t n), bind(int fd, const struct sockaddr *a, socklen_t n), listen(int fd, int waiting), accept(int fd, struct sockaddr *a, socklen_t *n), shutdown(int fd, int how);
+int getsockname(int fd, struct sockaddr *a, socklen_t *n), getpeername(int fd, struct sockaddr *a, socklen_t *n);
 ssize_t send(int fd, const void *b, size_t n, int flags), recv(int fd, void *b, size_t n, int flags);
 ssize_t sendto(int fd, const void *b, size_t n, int flags, const struct sockaddr *a, socklen_t an), recvfrom(int fd, void *b, size_t n, int flags, struct sockaddr *a, socklen_t *an);
-int setsockopt(int fd, int level, int name, const void *v, socklen_t n), getsockopt(int fd, int level, int name, void *v, socklen_t *n); /* SO_RCVTIMEO works; REUSEADDR, KEEPALIVE, BROADCAST and NODELAY describe what is so anyway */
+int setsockopt(int fd, int level, int name, const void *v, socklen_t n), getsockopt(int fd, int level, int name, void *v, socklen_t *n); /* the two times, LINGER, REUSEADDR, ERROR and TYPE work; KEEPALIVE, BROADCAST and NODELAY are only remembered */
 #ifdef __cplusplus
 }
 #endif

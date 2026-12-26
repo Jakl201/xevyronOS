@@ -8,6 +8,10 @@ static u64 nwords, hint, total_pages, free_pages;
 static struct boot_mem *map;
 static u32 map_count;
 static u64 kern_lo, kern_hi, root_lo, root_hi;
+/* Pages that were given back last are given out first: the caches of the processor still know them, and in a virtual machine the computer outside has memory behind them. The bitmap
+ * alone says what is free; this only says where to look, so a page may be in here that has been given out since, or twice. */
+#define RECENT 4096
+static u32 recent[RECENT], recent_at, recent_count;
 #define LOW 256     /* never handed out: page 0, and the rest of the first megabyte, where some firmware goes on writing */
 
 static void mark_free(u64 base, u64 pages) {
@@ -62,6 +66,15 @@ phys_t pmm_low_pages(size_t pages) {
 
 phys_t pmm_alloc(void) {
     u64 f = irq_save();
+    while (recent_count) {
+        u64 p = recent[recent_at = (recent_at - 1) % RECENT], bit = 1ull << (p & 63);
+        recent_count--;
+        if (bitmap[p >> 6] & bit) continue;
+        bitmap[p >> 6] |= bit;
+        free_pages--;
+        irq_restore(f);
+        return p << 12;
+    }
     for (u64 n = 0; n < nwords; n++) {
         u64 w = hint + n;
         if (w >= nwords) w -= nwords;
@@ -75,6 +88,7 @@ phys_t pmm_alloc(void) {
         }
     }
     irq_restore(f);
+    if (program_shrink()) return pmm_alloc();
     return 0;
 }
 phys_t pmm_alloc_zero(void) {
@@ -100,11 +114,13 @@ phys_t pmm_alloc_run(size_t pages, size_t align) {
         p = ALIGN_UP(p, align);
     }
     irq_restore(f);
+    if (program_shrink()) return pmm_alloc_run(pages, align);
     return 0;
 }
 
 void pmm_free_run(phys_t a, size_t pages) {
     u64 f = irq_save();
+    if (pages == 1) { recent[recent_at] = (u32)(a >> 12); recent_at = (recent_at + 1) % RECENT; recent_count = MIN(recent_count + 1, (u32)RECENT); } /* longer runs stay together */
     for (u64 p = a >> 12; pages--; p++) {
         u64 bit = 1ull << (p & 63);
         if (!p || p >= nwords * 64 || !(bitmap[p >> 6] & bit)) panic("pmm: bad free of page %lx", p << 12);

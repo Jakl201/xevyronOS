@@ -3,7 +3,16 @@
 #include <xevyron/elf.h>
 #include <klog.h>
 
-int elf_load(struct vmspace *vm, const u8 *img, size_t size, u64 *entry) {
+/* Can its parts be shown as they lie in the file? page: its beginning */
+bool elf_mappable(const u8 *page, size_t size) {
+    const struct elf64_ehdr *eh = (const void *)page;
+    if (*(const u32 *)page != ELF_MAGIC || eh->phentsize != sizeof(struct elf64_phdr) || eh->phoff > PAGE_SIZE || eh->phnum * sizeof(struct elf64_phdr) > PAGE_SIZE - eh->phoff) return false;
+    const struct elf64_phdr *ph = (const void *)(page + eh->phoff);
+    for (int i = 0; i < eh->phnum; i++) if (ph[i].type == PT_LOAD && ph[i].filesz && ((ph[i].vaddr ^ ph[i].offset) & PAGE_MASK || ph[i].offset > size || ph[i].filesz > size - ph[i].offset)) return false;
+    return true;
+}
+
+int elf_load(struct vmspace *vm, const u8 *img, size_t size, u64 *entry, struct filemap *map) {
     const struct elf64_ehdr *eh = (const void *)img;
     if (size < sizeof *eh || *(const u32 *)img != ELF_MAGIC || eh->ident[4] != 2 ||
         eh->machine != EM_X86_64 || eh->type != ET_EXEC || eh->phentsize != sizeof(struct elf64_phdr) ||
@@ -17,6 +26,13 @@ int elf_load(struct vmspace *vm, const u8 *img, size_t size, u64 *entry) {
         if ((ph[i].flags & PF_W) && (ph[i].flags & PF_X)) return -ENOEXEC; /* W^X for user code too */
         u64 start = ph[i].vaddr & ~PAGE_MASK, end = ALIGN_UP(ph[i].vaddr + ph[i].memsz, PAGE_SIZE);
         u32 prot = VMA_R | (ph[i].flags & PF_W ? VMA_W : 0) | (ph[i].flags & PF_X ? VMA_X : 0);
+        if (map && ph[i].filesz) {
+            u64 stop = ph[i].vaddr + ph[i].filesz, rest = ALIGN_UP(stop, PAGE_SIZE);
+            int e = vm_map_program(vm, start, rest - start, prot, map, ph[i].offset / PAGE_SIZE, stop);
+            if (e) return e;
+            if (rest < end && !vm_map_anon(vm, rest, end - rest, prot)) return -ENOMEM;
+            continue;
+        }
         if (!vm_map_anon(vm, start, end - start, prot)) return -ENOMEM;
         /* Fill file-backed pages through the direct map; .bss stays demand-zero. */
         for (u64 va = start; va < ph[i].vaddr + ph[i].filesz; va += PAGE_SIZE) {

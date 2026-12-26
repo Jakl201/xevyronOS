@@ -328,7 +328,7 @@ def paint(t):
     v.key('s'); v.drag(X + 100, Y + 100, X + 300, Y + 250); v.key('ctrl-k'); t.becomes('Crop to Selection', lambda: info()[:9], '200 × 150'); v.menu('Picture', 'Size…'); time.sleep(.3); t.shot(v, 'paint-size'); v.key('esc'); v.key('ctrl-equal'); t.ok('zoom', v.sees('150%'), v.texts()); v.key('alt-f4'); t.ok('closing asks', v.sees('Do you want to save*'), v.texts()); v.press("Don't Save"); t.ok('and closes', v.gone('art.bmp'))
     w = start(v, '/apps/paint /home/Pictures/art.bmp', 'art.bmp'); time.sleep(.4); X, Y = v.find(':picture')[:2]; t.eq('the saved picture opens unchanged', (px(440, 340), px(550, 300), px(690, 120)), (red, white, blue)); v.menu('File', 'Set as Wallpaper'); t.ok('Set as Wallpaper', wait(lambda: 'wallpaper=/home/Pictures/art.bmp' in conf(v)), conf(v)); v.key('alt-f4'); v.gone('art.bmp'); time.sleep(.5); c = picture(t.shot(v, 'paint-wallpaper')).getpixel((1000, 600)); t.ok('and it is there', sum(abs(p - q) for p, q in zip(c, red)) < 90, (c, red))
 
-@group()
+@group(realtime=True)
 def snake(t):
     """A small player steers the snake to its food: it knows the pace and turns when the head has reached the right row."""
     v = t.desktop(); start(v, '/apps/snake', 'Snake'); v.key('ctrl-1'); w = v.window('Snake'); step = .18

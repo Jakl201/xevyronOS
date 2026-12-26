@@ -2,12 +2,18 @@
 #define XEV_RAW
 #include <xev.h>
 #include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <errno.h>
 #include <locale.h>
 #define KEYS 128
-#define THREADS 255
-struct xev_pthread { volatile u32 done, used; bool detached; int error; void *(*f)(void *); void *arg, *result; u64 lo, size; const void **keys; void *locale; struct last *last; };
+#define CHUNK 64
+#define THREADS 32768 /* 2048 can run at the same time; the others have ended, and nobody has asked for their result yet */
+struct xev_pthread { volatile u32 done, used; int id; bool detached; int error; void *(*f)(void *); void *arg, *result; u64 lo, size; const void **keys; void *locale; struct last *last; char name[16]; };
 struct last { void (*f)(void *); void *arg; struct last *next; };
-static struct xev_pthread first, others[THREADS];
+static struct xev_pthread first, *others[THREADS / CHUNK];
+static int nothers; /* there is room for so many: it grows, and never moves */
+static pthread_t other(int i) { return &others[i / CHUNK][i % CHUNK]; }
 static struct mutex busy;
 static u32 nkeys;
 static void (*key_end[KEYS])(void *);
@@ -18,8 +24,15 @@ pthread_t pthread_self(void) {
     __asm__("movq %%fs:%c1, %0" : "=r"(t) : "i"(__builtin_offsetof(struct tcb, thread)));
     return t ? t : &first;
 }
+int gettid(void) {
+    pthread_t t = pthread_self();
+    if (t == &first) return (int)SC(getpid);
+    if (!t->id) { mutex_lock(&busy); mutex_unlock(&busy); } /* whoever made it is just writing it down */
+    return t->id;
+}
 int *__errno(void) { return &pthread_self()->error; }
 int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
+int pthread_kill(pthread_t t, int sig) { return sig < 0 || sig >= 32 ? EINVAL : t->done ? ESRCH : !sig ? 0 : t != pthread_self() ? ENOSYS : raise(sig) ? errno : 0; }
 static void keys_end(pthread_t t) {
     for (int round = 0, more = 1; t->keys && more && round < 4; round++) {
         more = 0;
@@ -48,7 +61,7 @@ void pthread_exit(void *result) {
     pthread_t t = pthread_self();
     thread_done();
     keys_end(t);
-    if (t == &first) { for (int i = 0; i < THREADS; i++) while (others[i].used && !others[i].done) SC(futex_wait, &others[i].done, 0, FOREVER); exit(0); }
+    if (t == &first) { for (int i = 0; i < nothers; i++) while (other(i)->used && !other(i)->done) SC(futex_wait, &other(i)->done, 0, FOREVER); exit(0); }
     t->result = result;
     /* the moment `done` is set somebody may take the stack away, so nothing below this line uses it */
     __asm__ volatile("movl $1, (%%rdi)\n syscall\n movl %1, %%eax\n syscall" :: "a"((u64)SYS_futex_wake), "i"(SYS_thread_exit), "D"(&t->done), "S"(1000ull) : "rcx", "r11", "memory");
@@ -58,12 +71,17 @@ static void begin(pthread_t t) { SC(threadptr, tls_tp((void *)(t->lo + t->size))
 static void clear(pthread_t t) { SC(munmap, t->lo, t->size); t->used = 0; }
 int pthread_create(pthread_t *out, const pthread_attr_t *a, void *(*f)(void *), void *arg) {
     pthread_t t = NULL;
-    u64 size = a && a->size ? ALIGN_UP((u64)a->size, PAGE_SIZE) : 1024 * 1024; /* only what is used takes memory */
+    u64 size = a && a->size ? ALIGN_UP((u64)a->size, PAGE_SIZE) : 1024 * 1024; /* STACK; only what is used takes memory */
     size += tls_room();
     mutex_lock(&busy);
-    for (int i = 0; i < THREADS; i++) {
-        if (others[i].used && others[i].detached && others[i].done) clear(&others[i]);
-        if (!others[i].used && !t) t = &others[i];
+    for (int i = 0; i < nothers; i++) {
+        pthread_t o = other(i);
+        if (o->used && o->detached && o->done) clear(o);
+        if (!o->used && !t) t = o;
+    }
+    if (!t && nothers < THREADS) {
+        i64 more = SC(mmap, CHUNK * sizeof *t);
+        if (more >= 0) { t = others[nothers / CHUNK] = (pthread_t)more; nothers += CHUNK; }
     }
     i64 stack = t ? SC(mmap, size) : -EAGAIN, r = stack;
     if (stack >= 0) {
@@ -71,9 +89,10 @@ int pthread_create(pthread_t *out, const pthread_attr_t *a, void *(*f)(void *), 
         struct tcb *tp = tls_tp((void *)((u64)stack + size));
         void *top = tls_init(tp);
         tp->thread = t;
+        __asm__("movq %%fs:%c1, %0" : "=r"(tp->spare[0]) : "i"(__builtin_offsetof(struct tcb, spare))); /* the signals it does not want */
         *out = t;
         r = SC(thread_create, begin, t, top);
-        if (r < 0) clear(t);
+        if (r < 0) clear(t); else t->id = (int)r | 1 << 30; /* threads and processes are counted separately */
     }
     mutex_unlock(&busy);
     return r < 0 ? EAGAIN : 0;
@@ -91,6 +110,20 @@ int pthread_attr_init(pthread_attr_t *a) { *a = (pthread_attr_t){0}; return 0; }
 int pthread_attr_destroy(pthread_attr_t *a) { return 0; }
 int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) { if (n < 16384 || n > 1u << 30) return EINVAL; a->size = (u32)n; return 0; }
 int pthread_attr_setdetachstate(pthread_attr_t *a, int d) { a->detached = d; return 0; }
+#define STACK (1024 * 1024) /* if nothing else is asked for */
+int pthread_attr_getstacksize(const pthread_attr_t *a, size_t *n) { *n = a->size ? a->size : STACK; return 0; }
+int pthread_attr_getdetachstate(const pthread_attr_t *a, int *d) { *d = a->detached; return 0; }
+int pthread_attr_getguardsize(const pthread_attr_t *a, size_t *n) { *n = PAGE_SIZE; return 0; }
+int pthread_attr_setguardsize(pthread_attr_t *a, size_t n) { return n > PAGE_SIZE ? EINVAL : 0; }
+int pthread_getattr_np(pthread_t t, pthread_attr_t *a) {
+    if (t == &first) *a = (pthread_attr_t){USER_STACK_SIZE - PAGE_SIZE, 0, (void *)(stack_top - USER_STACK_SIZE + PAGE_SIZE)}; /* the end can lie one page higher: how much is left free there is random */
+    else *a = (pthread_attr_t){(u32)t->size, t->detached, (void *)t->lo}; /* with its thread-local variables, which lie at the end */
+    return 0;
+}
+int pthread_attr_getstack(const pthread_attr_t *a, void **lowest, size_t *n) { *lowest = a->stack; *n = a->size; return a->stack ? 0 : EINVAL; }
+int pthread_setname_np(pthread_t t, const char *name) { if (strlen(name) >= sizeof t->name) return ERANGE; strlcpy(t->name, name, sizeof t->name); return 0; }
+int pthread_getname_np(pthread_t t, char *name, size_t n) { return strlcpy(name, t->name, n) >= n ? ERANGE : 0; }
+int pthread_atfork(void (*before)(void), void (*parent)(void), void (*child)(void)) { return 0; }
 
 /* ---- locks ---- */
 int pthread_mutexattr_init(pthread_mutexattr_t *a) { *a = 0; return 0; }
@@ -122,7 +155,7 @@ int pthread_mutex_unlock(pthread_mutex_t *m) {
     return 0;
 }
 /* How long until this moment, in milliseconds and rounded up, so that nobody comes back too early; 0: it is over */
-static u64 until(int clock, const struct timespec *t) { i64 ns = t->tv_sec * 1000000000 + t->tv_nsec - SC(clock, clock == CLOCK_MONOTONIC ? CLOCK_MONOTONIC : CLOCK_REALTIME_NS); return ns <= 0 ? 0 : (u64)(ns + 999999) / 1000000; }
+static u64 until(int clock, const struct timespec *t) { if (t->tv_sec < 0) return 0; if (t->tv_sec >> 33) return FOREVER; /* centuries: more than fits into nanoseconds */ i64 ns = t->tv_sec * 1000000000 + t->tv_nsec - SC(clock, clock == CLOCK_MONOTONIC ? CLOCK_MONOTONIC : CLOCK_REALTIME_NS); return ns <= 0 ? 0 : (u64)(ns + 999999) / 1000000; }
 int pthread_mutex_clocklock(pthread_mutex_t *m, int clock, const struct timespec *t) {
     int r;
     while ((r = pthread_mutex_trylock(m)) == EBUSY) {
@@ -198,6 +231,36 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *l) { pthread_mutex_lock(&l->m); whil
 int pthread_rwlock_tryrdlock(pthread_rwlock_t *l) { pthread_mutex_lock(&l->m); int r = l->writer ? EBUSY : 0; if (!r) l->readers++; pthread_mutex_unlock(&l->m); return r; }
 int pthread_rwlock_trywrlock(pthread_rwlock_t *l) { pthread_mutex_lock(&l->m); int r = l->writer || l->readers ? EBUSY : 0; if (!r) l->writer = 1; pthread_mutex_unlock(&l->m); return r; }
 int pthread_rwlock_unlock(pthread_rwlock_t *l) { pthread_mutex_lock(&l->m); if (l->writer) l->writer = 0; else l->readers--; pthread_cond_broadcast(&l->c); pthread_mutex_unlock(&l->m); return 0; }
+/* The lower half says how many may pass, the upper one how many are waiting. Both change together, so whoever lets somebody pass does not have to look again. */
+#define ONE_WAITS (1ull << 32)
+int sem_init(sem_t *s, int shared, unsigned n) { if (n > SEM_VALUE_MAX) { errno = EINVAL; return -1; } s->v = n; return 0; } /* the kernel knows memory that is shared: nothing is different for it */
+int sem_destroy(sem_t *s) { return 0; }
+int sem_getvalue(sem_t *s, int *n) { *n = (int)(u32)__atomic_load_n(&s->v, __ATOMIC_ACQUIRE); return 0; }
+int sem_trywait(sem_t *s) {
+    for (u64 v = __atomic_load_n(&s->v, __ATOMIC_RELAXED); (u32)v;) if (__atomic_compare_exchange_n(&s->v, &v, v - 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0;
+    errno = EAGAIN;
+    return -1;
+}
+static int sem_until(sem_t *s, int clock, const struct timespec *t) {
+    if (!sem_trywait(s)) return 0;
+    __atomic_fetch_add(&s->v, ONE_WAITS, __ATOMIC_RELAXED);
+    for (u64 v = __atomic_load_n(&s->v, __ATOMIC_RELAXED);;) {
+        if ((u32)v) { if (__atomic_compare_exchange_n(&s->v, &v, v - 1 - ONE_WAITS, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 0; continue; }
+        u64 ms = t ? until(clock, t) : FOREVER;
+        if (!ms) { __atomic_fetch_sub(&s->v, ONE_WAITS, __ATOMIC_RELAXED); errno = ETIMEDOUT; return -1; }
+        SC(futex_wait, &s->v, 0, ms);
+        v = __atomic_load_n(&s->v, __ATOMIC_RELAXED);
+    }
+}
+int sem_wait(sem_t *s) { return sem_until(s, 0, NULL); }
+int sem_timedwait(sem_t *s, const struct timespec *t) { return sem_until(s, CLOCK_REALTIME, t); }
+int sem_clockwait(sem_t *s, int clock, const struct timespec *t) { return sem_until(s, clock, t); }
+int sem_post(sem_t *s) {
+    u64 v = __atomic_load_n(&s->v, __ATOMIC_RELAXED);
+    do if ((u32)v == SEM_VALUE_MAX) { errno = EOVERFLOW; return -1; } while (!__atomic_compare_exchange_n(&s->v, &v, v + 1, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+    if (v >> 32) SC(futex_wake, &s->v, 1); /* it may be gone by now: then nobody is woken */
+    return 0;
+}
 int pthread_once(pthread_once_t *o, void (*f)(void)) {
     u32 c = 0;
     if (__atomic_compare_exchange_n(o, &c, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { f(); __atomic_store_n(o, 2, __ATOMIC_RELEASE); SC(futex_wake, o, 1000); }
@@ -210,7 +273,7 @@ int pthread_key_create(pthread_key_t *k, void (*end)(void *)) {
     while (i < KEYS && key_used[i]) i++;
     if (i < KEYS) { /* an old one may have left values */
         if (first.keys) first.keys[i] = NULL;
-        for (int t = 0; t < THREADS; t++) if (others[t].used && others[t].keys) others[t].keys[i] = NULL;
+        for (int t = 0; t < nothers; t++) if (other(t)->used && other(t)->keys) other(t)->keys[i] = NULL;
         key_used[i] = true; key_end[i] = end; nkeys = MAX(nkeys, i + 1); *k = i;
     }
     mutex_unlock(&busy);

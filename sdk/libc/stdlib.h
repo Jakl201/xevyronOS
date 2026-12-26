@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <locale.h>
+#include <alloca.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -44,7 +45,8 @@ int rand(void), rand_r(unsigned *seed);
 void srand(unsigned seed);
 long random(void);
 void srandom(unsigned seed);
-unsigned arc4random(void);
+unsigned arc4random(void), arc4random_uniform(unsigned below);
+void arc4random_buf(void *b, size_t n);
 char *realpath(const char *path, char *out);
 int mkstemp(char *pattern);
 char *mkdtemp(char *pattern);

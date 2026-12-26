@@ -93,7 +93,7 @@ void cpu_init_registers(void) {
 
 void cpu_init_syscall(void) {
     wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);
-    wrmsr(MSR_STAR, (u64)0x10 << 48 | (u64)SEL_KCODE << 32);
+    wrmsr(MSR_STAR, (u64)0x13 << 48 | (u64)SEL_KCODE << 32); /* sysret: + 16 is CS, + 8 is SS. Processors of Intel make both end in 3 themselves, those of AMD take SS as it comes */
     wrmsr(MSR_LSTAR, (u64)syscall_entry);
     wrmsr(MSR_FMASK, 0x40000 | 0x400 | 0x200 | 0x100 | 0x4000); /* clear AC, DF, IF, TF, NT */
 }

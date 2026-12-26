@@ -1,5 +1,5 @@
 """Drive Xevyron OS inside QEMU: serial console, QMP input and screenshots. Used by run.py and test.py."""
-import itertools, json, os, re, shutil, socket, subprocess, sys, threading, time
+import itertools, json, os, re, shutil, socket, struct, subprocess, sys, threading, time, uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import build
@@ -13,11 +13,22 @@ def firmware():
     if not os.path.isdir(share): share = os.path.join(os.path.dirname(q), '..', 'share', 'qemu')
     return q, os.path.join(share, 'edk2-x86_64-code.fd'), os.path.join(share, 'edk2-i386-vars.fd')
 
+def empty_vars():
+    """What edk2-i386-vars.fd holds, which newer versions of QEMU for Windows do not bring along: a firmware volume of 528 KB (UEFI PI specification,
+    volume 3) with an empty store of 256 KB for variables, and the place where the firmware notes unfinished writes. Without the latter it spends 20 seconds setting it up."""
+    guid = lambda s: uuid.UUID(s).bytes_le; size, block = 0x84000, 0x1000
+    head = bytes(16) + guid('fff12b8d-7696-4c8b-a985-2747075b4f50') + struct.pack('<Q4sIHHHBBIIII', size, b'_FVH', 0x4feff, 72, 0, 0, 0, 2, size // block, block, 0, 0)
+    head = head[:50] + struct.pack('<H', -sum(struct.unpack('<36H', head)) & 0xffff) + head[52:]
+    store = head + guid('aaf32c78-947b-439a-a180-2e144ec37792') + struct.pack('<IBBHI', 0x40000 - len(head), 0x5a, 0xfe, 0, 0)
+    work = guid('9e58292b-7c68-497d-a0ce-6500fd9f1b95') + struct.pack('<IIQ', 0x642caf2c, 0xfffffffe, 0xfe0) # the number is the CRC of the rest
+    return (store.ljust(0x41000, b'\xff') + work).ljust(size, b'\xff')
 def fresh_vars():
     """A new UEFI variable store for one machine. The firmware appends about 4 KB per boot and after some 58 boots
     spends more than ten seconds compacting the store, which looks like a hang. Xevyron OS keeps nothing in it."""
     os.makedirs(OUT, exist_ok=True); p = os.path.join(OUT, 'uefi-vars-%d-%d.fd' % (os.getpid(), next(_serial)))
-    shutil.copyfile(firmware()[2], p); return p
+    if os.path.exists(firmware()[2]): shutil.copyfile(firmware()[2], p)
+    else: open(p, 'wb').write(empty_vars())
+    return p
 
 _serial = itertools.count()
 _accel = None
@@ -40,12 +51,12 @@ def machine_args(mem=512, accel=None, cpu=None, machine='q35', volatile=False, r
     return [q, '-machine', machine, '-accel', accel, '-cpu', cpu, '-smp', str(smp), '-m', str(mem), '-drive', 'if=pflash,format=raw,readonly=on,file=' + code,
             '-drive', 'if=pflash,format=raw,file=' + varsf + (',cache=unsafe' if volatile else ''), '-vga', 'std', '-rtc', 'base=' + rtc]
 
-def base_args(image, mem=512, snapshot=False, accel=None, hostfwd=None, cpu=None, tablet=True, volatile=False, net='e1000e', wire=None, smp=2):
-    """wire: the port of a program on this computer that plays the network; otherwise QEMU does."""
+def base_args(image, mem=512, snapshot=False, accel=None, hostfwd=None, cpu=None, tablet=True, volatile=False, net='e1000e', wire=None, smp=2, alone=False):
+    """wire: the port of a program on this computer that plays the network; otherwise QEMU does. alone: the network has nobody but QEMU, no way to the internet."""
     fwd = ''.join(',hostfwd=tcp:127.0.0.1:%d-:%d' % p for p in (hostfwd or []))
     return machine_args(mem, accel, cpu, volatile=volatile, smp=smp) + [
             '-drive', 'if=none,id=disk0,format=raw,file=' + image + (',snapshot=on' if snapshot else '') + (',cache=unsafe' if volatile else ''), '-device', 'ide-hd,drive=disk0,bus=ide.0',
-            '-netdev', 'socket,id=net0,connect=127.0.0.1:%d' % wire if wire else 'user,id=net0' + fwd, '-device', net + ',netdev=net0'] + (['-device', 'virtio-tablet-pci'] if tablet else [])
+            '-netdev', 'socket,id=net0,connect=127.0.0.1:%d' % wire if wire else 'user,id=net0' + (',restrict=on' if alone else '') + fwd, '-device', net + ',netdev=net0'] + (['-device', 'virtio-tablet-pci'] if tablet else [])
 
 def live_args(iso, how='cd', usb='qemu-xhci', mem=1024, **kw):
     """A computer that starts from a CD or a USB stick; what else is plugged in is up to the caller."""

@@ -1,7 +1,7 @@
 #pragma once
 #include <vfs.h>
 
-#define XEV_VERSION "Xevyron OS 0.13.0"
+#define XEV_VERSION "Xevyron OS 0.17.0"
 
 /* Network interface drivers register one of these. */
 struct netdev {
@@ -31,6 +31,10 @@ int     sock_bind(struct file *f, const struct sockaddr *a);
 int     sock_connect(struct file *f, const struct sockaddr *a);
 int     sock_listen(struct file *f, int backlog);
 int     sock_accept(struct file *f, struct file **out, struct sockaddr *peer);
-int     sock_shutdown(struct file *f);
+int     sock_shutdown(struct file *f, int how);          /* 1 = reading, 2 = writing, 3 = both */
+void    sock_linger(struct file *f);                     /* before it is closed: waits until everything has been sent, for as long as f->linger says */
+int     sock_name(struct file *f, bool peer, struct sockaddr *a);
+int     sock_error(struct file *f);
+int     sock_kind(struct file *f);
 ssize_t sock_sendto(struct file *f, const void *b, size_t n, const struct sockaddr *a);
-ssize_t sock_recvfrom(struct file *f, void *b, size_t n, struct sockaddr *a, u64 timeout_ns);
+ssize_t sock_recvfrom(struct file *f, void *b, size_t n, struct sockaddr *a, u64 timeout_ns, bool peek);

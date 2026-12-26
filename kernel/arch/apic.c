@@ -111,10 +111,11 @@ static u64 tsc0, tsc_hz, ns_mult; /* ns = ticks * ns_mult >> 32 */
 static i64 epoch0;
 
 u64 now_ns(void) { /* never goes back, not even by the few nanoseconds that remain between two cores */
-    static u64 last;
+    static u64 last; /* all cores write it, with the lock of the kernel or without */
     if (!ns_mult) return 0;
-    u64 t = (u64)(((unsigned __int128)(rdtsc() + (u64)this_cpu()->tsc_shift - tsc0) * ns_mult) >> 32), l = last;
-    return t > l ? (last = t) : l;
+    u64 t = (u64)(((unsigned __int128)(rdtsc() + (u64)this_cpu()->tsc_shift - tsc0) * ns_mult) >> 32), l = __atomic_load_n(&last, __ATOMIC_RELAXED);
+    while (t > l) if (__atomic_compare_exchange_n(&last, &l, t, true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return t;
+    return l;
 }
 u64 tsc_mhz(void) { return tsc_hz / 1000000; }
 i64 realtime(void) { return epoch0 + (i64)(now_ns() / 1000000000); }

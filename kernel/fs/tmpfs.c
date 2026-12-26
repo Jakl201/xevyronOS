@@ -209,7 +209,7 @@ int memfile_create(struct file **out) {
     if (n) n->linked = false;
     struct inode *i = n ? tinode(hidden, n) : NULL;
     struct file *f = i ? file_new(FT_FILE, O_RDWR, NULL, i->priv) : NULL;
-    if (f) f->inode = i; else if (i) inode_put(i); else if (n) destroy(n);
+    if (f) { f->inode = i; i->writers++; } else if (i) inode_put(i); else if (n) destroy(n);
     fs_unlock(hidden);
     *out = f;
     return f ? 0 : -ENOMEM;

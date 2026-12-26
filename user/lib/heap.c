@@ -60,17 +60,22 @@ void free(void *p) {
     bins[h->bin] = h;
     mutex_unlock(&heap_lock);
 }
+static size_t room(void *p) {
+    struct hdr *h = (struct hdr *)p - 1;
+    size_t off = h->magic == HSHIFT ? h->size : 0;
+    return ((struct hdr *)((u8 *)p - off) - 1)->size - sizeof *h - off;
+}
+size_t malloc_usable_size(void *p) { return p ? room(p) : 0; }
 void *calloc(size_t n, size_t m) {
     size_t t;
     if (__builtin_mul_overflow(n, m, &t)) return NULL;
     void *p = malloc(t);
-    if (p) memset(p, 0, t);
+    if (p && ((struct hdr *)p)[-1].bin != 255) memset(p, 0, t); /* new pages are empty, and it is better not to touch them: programs ask for gigabytes and use little of it */
     return p;
 }
 void *realloc(void *p, size_t n) {
     if (!p) return malloc(n);
-    struct hdr *h = (struct hdr *)p - 1;
-    size_t off = h->magic == HSHIFT ? h->size : 0, old = ((struct hdr *)((u8 *)p - off) - 1)->size - sizeof *h - off;
+    size_t old = room(p);
     if (n <= old) return p;
     void *q = malloc(MAX(n, old + old / 2));
     if (!q) return NULL;

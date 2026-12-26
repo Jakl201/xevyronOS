@@ -1,0 +1,5033 @@
+--- a/browser/components/StartupTelemetry.sys.mjs
++++ b/browser/components/StartupTelemetry.sys.mjs
+@@ -89,7 +89,7 @@
+       );
+     } else if (AppConstants.platform == "macosx") {
+       tasks.push(() => this.macDockStatus());
+-    } else if (AppConstants.platform == "linux") {
++    } else if (AppConstants.platform == "linux" && AppConstants.MOZ_WIDGET_GTK) {
+       tasks.push(() => this.desktopEntryStatus());
+     }
+ 
+--- a/browser/components/shell/ShellService.sys.mjs
++++ b/browser/components/shell/ShellService.sys.mjs
+@@ -1187,12 +1187,21 @@
+ 
+ XPCOMUtils.defineLazyServiceGetters(ShellServiceInternal, {
+   defaultAgent: ["@mozilla.org/default-agent;1", Ci.nsIDefaultAgent],
+-  shellService: ["@mozilla.org/browser/shell-service;1", shellInterface],
+   macDockSupport: [
+     "@mozilla.org/widget/macdocksupport;1",
+     Ci.nsIMacDockSupport,
+   ],
+ });
++
++// Not every system has one. The code above asks before it uses it.
++if (Cc["@mozilla.org/browser/shell-service;1"]) {
++  XPCOMUtils.defineLazyServiceGetter(
++    ShellServiceInternal,
++    "shellService",
++    "@mozilla.org/browser/shell-service;1",
++    shellInterface
++  );
++}
+ 
+ /**
+  * The external API exported by this module.
+--- a/browser/installer/package-manifest.in
++++ b/browser/installer/package-manifest.in
+@@ -50,7 +50,7 @@
+ @RESPATH@/dictionaries/*
+ @RESPATH@/browser/localization/*
+ @RESPATH@/localization/*
+-#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK)
++#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+ @RESPATH@/fonts/*
+ #endif
+ @RESPATH@/hyphenation/*
+--- a/build/gyp_base.mozbuild
++++ b/build/gyp_base.mozbuild
+@@ -23,6 +23,7 @@
+     "FreeBSD": "freebsd",
+     "NetBSD": "netbsd",
+     "OpenBSD": "openbsd",
++    "Xevyron": "xevyron",
+ }
+ gyp_vars["OS"] = flavors.get(os)
+ 
+--- a/build/gyp_includes/common.gypi
++++ b/build/gyp_includes/common.gypi
+@@ -112,6 +112,8 @@
+         'conditions': [
+           ['OS=="win" or OS=="ios"', {
+             'host_arch%': 'ia32',
++          }, 'OS=="xevyron"', {
++            'host_arch%': 'x64',
+           }, {
+             # This handles the Unix platforms for which there is some support.
+             # Anything else gets passed through, which probably won't work very
+--- a/config/external/nspr/pr/moz.build
++++ b/config/external/nspr/pr/moz.build
+@@ -40,6 +40,12 @@
+     DEFINES["HAVE_POINTER_LOCALTIME_R"] = True
+     DEFINES[CONFIG["OS_TARGET"].upper()] = True
+     SOURCES += ["/nsprpub/pr/src/md/unix/%s.c" % CONFIG["OS_TARGET"].lower()]
++elif CONFIG["OS_TARGET"] == "Xevyron":
++    DEFINES["HAVE_BSD_FLOCK"] = True
++    DEFINES["HAVE_SOCKLEN_T"] = True
++    DEFINES["HAVE_POINTER_LOCALTIME_R"] = True
++    DEFINES["XEVYRON"] = True
++    SOURCES += ["/nsprpub/pr/src/md/unix/xevyron.c"]
+ elif CONFIG["OS_TARGET"] == "Darwin":
+     OS_LIBS += ["-framework CoreServices"]
+     # NSPR emulates poll() with select() here, so this is the highest
+@@ -259,6 +265,7 @@
+     "/nsprpub/pr/include/md/_openbsd.cfg",
+     "/nsprpub/pr/include/md/_solaris.cfg",
+     "/nsprpub/pr/include/md/_win95.cfg",
++    "/nsprpub/pr/include/md/_xevyron.cfg",
+ ]
+ 
+ EXPORTS.nspr.private += [
+--- a/config/external/nspr/prcpucfg.h
++++ b/config/external/nspr/prcpucfg.h
+@@ -21,6 +21,8 @@
+ #  include "md/_openbsd.cfg"
+ #elif defined(__linux__)
+ #  include "md/_linux.cfg"
++#elif defined(__xevyron__)
++#  include "md/_xevyron.cfg"
+ #elif defined(__sun__)
+ #  include "md/_solaris.cfg"
+ #else
+--- a/dom/ipc/PContent.ipdl
++++ b/dom/ipc/PContent.ipdl
+@@ -202,7 +202,7 @@
+ // SetXPCOMProcessAttributes passes an array of font data to the child,
+ // but each platform needs different details so we have platform-specific
+ // versions of the SystemFontListEntry type:
+-#if defined(ANDROID)
++#if defined(ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ // Used on Android to pass the list of fonts on the device
+ // to the child process
+ struct SystemFontListEntry {
+--- a/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
++++ b/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
+@@ -89,7 +89,14 @@
+ 
+   sLinkStatus = LinkStatus_FAILED;
+ 
+-#ifdef XP_WIN
++#ifdef MOZ_WIDGET_XEVYRON
++  // Both are part of the program and have announced themselves to NSPR.
++  sFFVPXLib.mAVUtilLib =
++      PR_LoadLibrary(MOZ_DLL_PREFIX "mozavutil" MOZ_DLL_SUFFIX);
++  sFFVPXLib.mAVCodecLib =
++      PR_LoadLibrary(MOZ_DLL_PREFIX "mozavcodec" MOZ_DLL_SUFFIX);
++#else
++#  ifdef XP_WIN
+   PathString path =
+       GetLibraryFilePathname(LXUL_DLL, (PRFuncPtr)&FFVPXRuntimeLinker::Init);
+ #elif defined(ANDROID)
+@@ -140,6 +147,7 @@
+     return false;
+   }
+   sFFVPXLib.mAVCodecLib = MozAVLink(libFile);
++#endif  // MOZ_WIDGET_XEVYRON
+   FFmpegLibWrapper::LinkResult res = sFFVPXLib.Link();
+   FFMPEGP_LOG("Link result: {}", ToString(res).c_str());
+   if (res == FFmpegLibWrapper::LinkResult::Success) {
+--- a/gfx/2d/2D.h
++++ b/gfx/2d/2D.h
+@@ -34,7 +34,8 @@
+ #include "mozilla/gfx/FontData.h"
+ #include "nsRegionFwd.h"
+ 
+-#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_GTK)
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_GTK) || \
++    defined(MOZ_WIDGET_XEVYRON)
+ #  ifndef MOZ_ENABLE_FREETYPE
+ #    define MOZ_ENABLE_FREETYPE
+ #  endif
+@@ -2256,7 +2257,7 @@
+       RefPtr<SharedFTFace> aFace, FcPattern* aPattern);
+ #endif
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+   static already_AddRefed<ScaledFont> CreateScaledFontForFreeTypeFont(
+       const RefPtr<UnscaledFont>& aUnscaledFont, Float aSize,
+       RefPtr<SharedFTFace> aFace, bool aApplySyntheticBold = false);
+--- a/gfx/2d/DrawTargetSkia.cpp
++++ b/gfx/2d/DrawTargetSkia.cpp
+@@ -1857,7 +1857,8 @@
+   SkScalar gamma = SK_Scalar1;
+ #endif
+ 
+-#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_ANDROID)
++#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_ANDROID) || \
++    defined(MOZ_WIDGET_XEVYRON)
+   int32_t gammaVal = StaticPrefs::gfx_font_rendering_freetype_gamma();
+   int32_t contrastVal =
+       StaticPrefs::gfx_font_rendering_freetype_enhanced_contrast();
+--- a/gfx/2d/Factory.cpp
++++ b/gfx/2d/Factory.cpp
+@@ -27,7 +27,7 @@
+ #  include "UnscaledFontFreeType.h"
+ #endif
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ #  include "ScaledFontFreeType.h"
+ #  include "NativeFontResourceFreeType.h"
+ #  include "UnscaledFontFreeType.h"
+@@ -413,7 +413,7 @@
+     case FontType::FONTCONFIG:
+       return NativeFontResourceFontconfig::Create(
+           aData, aSize, static_cast<FT_Library>(aFontContext));
+-#elif defined(MOZ_WIDGET_ANDROID)
++#elif defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+     case FontType::FREETYPE:
+       return NativeFontResourceFreeType::Create(
+           aData, aSize, static_cast<FT_Library>(aFontContext));
+@@ -441,7 +441,7 @@
+     case FontType::FONTCONFIG:
+       return UnscaledFontFontconfig::ValidateFontDescriptor(
+           aName, aNameLength, aResultName, aIndex);
+-#elif defined(MOZ_WIDGET_ANDROID)
++#elif defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+     case FontType::FREETYPE:
+       return UnscaledFontFreeType::ValidateFontDescriptor(aName, aNameLength,
+                                                           aResultName, aIndex);
+@@ -468,7 +468,7 @@
+     case FontType::FONTCONFIG:
+       return UnscaledFontFontconfig::CreateFromFontDescriptor(
+           aData, aDataLength, aIndex);
+-#elif defined(MOZ_WIDGET_ANDROID)
++#elif defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+     case FontType::FREETYPE:
+       return UnscaledFontFreeType::CreateFromFontDescriptor(aData, aDataLength,
+                                                             aIndex);
+@@ -498,7 +498,7 @@
+ }
+ #endif
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ already_AddRefed<ScaledFont> Factory::CreateScaledFontForFreeTypeFont(
+     const RefPtr<UnscaledFont>& aUnscaledFont, Float aSize,
+     RefPtr<SharedFTFace> aFace, bool aApplySyntheticBold) {
+--- a/gfx/2d/NativeFontResourceFreeType.cpp
++++ b/gfx/2d/NativeFontResourceFreeType.cpp
+@@ -33,7 +33,7 @@
+   return resource.forget();
+ }
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ already_AddRefed<NativeFontResourceFreeType> NativeFontResourceFreeType::Create(
+     const uint8_t* aFontData, uint32_t aDataLength, FT_Library aFTLibrary) {
+   return CreateInternal<NativeFontResourceFreeType>(aFontData, aDataLength,
+--- a/gfx/2d/NativeFontResourceFreeType.h
++++ b/gfx/2d/NativeFontResourceFreeType.h
+@@ -18,7 +18,7 @@
+  public:
+   MOZ_DECLARE_REFCOUNTED_VIRTUAL_TYPENAME(NativeFontResourceFreeType, override)
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+   static already_AddRefed<NativeFontResourceFreeType> Create(
+       const uint8_t* aFontData, uint32_t aDataLength,
+       FT_Library aFTLibrary = nullptr);
+--- a/gfx/2d/UnscaledFontFreeType.cpp
++++ b/gfx/2d/UnscaledFontFreeType.cpp
+@@ -186,7 +186,7 @@
+   }
+ }
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ 
+ #  ifndef TMPFS_MAGIC
+ #    define TMPFS_MAGIC 0x01021994
+@@ -212,6 +212,11 @@
+ 
+   struct stat st{};
+   if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink > 0) {
++#  ifdef MOZ_WIDGET_XEVYRON
++    // The system itself may run from memory, so where a file is says nothing.
++    aResultName = std::move(path);
++    return true;
++#  else
+     struct statfs sfs{};
+     if (statfs(path.c_str(), &sfs) == 0) {
+       switch ((unsigned long)sfs.f_type) {
+@@ -226,6 +231,7 @@
+           return true;
+       }
+     }
++#  endif
+   }
+ 
+   gfxWarning() << "Failed identifying font descriptor.";
+@@ -285,6 +291,6 @@
+   return MakeAndAddRef<UnscaledFontFreeType>(std::move(path), aIndex);
+ }
+ 
+-#endif  // MOZ_WIDGET_ANDROID
++#endif  // MOZ_WIDGET_ANDROID || MOZ_WIDGET_XEVYRON
+ 
+ }  // namespace mozilla::gfx
+--- a/gfx/2d/UnscaledFontFreeType.h
++++ b/gfx/2d/UnscaledFontFreeType.h
+@@ -48,7 +48,7 @@
+ 
+   RefPtr<SharedFTFace> InitFace();
+ 
+-#ifdef MOZ_WIDGET_ANDROID
++#if defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+   static bool ValidateFontDescriptor(const uint8_t* aName, size_t aNameLength,
+                                      std::string& aResultName,
+                                      uint32_t& aIndex);
+--- a/gfx/2d/moz.build
++++ b/gfx/2d/moz.build
+@@ -89,7 +89,7 @@
+     ]
+     DEFINES["WIN32"] = True
+ 
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk"):
++if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk", "xevyron"):
+     EXPORTS.mozilla.gfx += [
+         "UnscaledFontFreeType.h",
+     ]
+@@ -103,7 +103,7 @@
+         "ScaledFontFontconfig.cpp",
+     ]
+ 
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] == "android":
++if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "xevyron"):
+     SOURCES += [
+         "ScaledFontFreeType.cpp",
+     ]
+@@ -195,12 +195,12 @@
+ for var in ("USE_CAIRO", "MOZ2D_HAS_MOZ_CAIRO"):
+     DEFINES[var] = True
+ 
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk"):
++if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk", "xevyron"):
+     DEFINES["MOZ_ENABLE_FREETYPE"] = True
+ 
+ COMPILE_FLAGS["WARNINGS_CXXFLAGS"] += ["-Werror=switch"]
+ 
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk"):
++if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk", "xevyron"):
+     CXXFLAGS += CONFIG["CAIRO_FT_CFLAGS"]
+ 
+ LOCAL_INCLUDES += CONFIG["SKIA_INCLUDES"]
+--- a/gfx/angle/checkout/src/common/platform.h
++++ b/gfx/angle/checkout/src/common/platform.h
+@@ -28,7 +28,7 @@
+ #    define ANGLE_PLATFORM_POSIX 1
+ #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||              \
+     defined(__DragonFly__) || defined(__sun) || defined(__GLIBC__) || defined(__GNU__) || \
+-    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__)
++    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__) || defined(__xevyron__)
+ #    define ANGLE_PLATFORM_POSIX 1
+ #else
+ #    error Unsupported platform.
+--- a/gfx/layers/wr/WebRenderBridgeParent.cpp
++++ b/gfx/layers/wr/WebRenderBridgeParent.cpp
+@@ -659,7 +659,7 @@
+       gfx::FontType::MAC
+ #elif defined(MOZ_WIDGET_GTK)
+       gfx::FontType::FONTCONFIG
+-#elif defined(MOZ_WIDGET_ANDROID)
++#elif defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+       gfx::FontType::FREETYPE
+ #else
+       gfx::FontType::UNKNOWN
+--- a/gfx/skia/moz.build
++++ b/gfx/skia/moz.build
+@@ -563,7 +563,7 @@
+     SOURCES += [
+         'skia/src/ports/SkTypeface_mac_ct.cpp',
+     ]
+-if CONFIG['MOZ_WIDGET_TOOLKIT'] == 'gtk':
++if CONFIG['MOZ_WIDGET_TOOLKIT'] in ('gtk', 'xevyron'):
+     UNIFIED_SOURCES += [
+         'skia/src/ports/SkLog_stdio.cpp',
+         'skia/src/ports/SkOSFile_posix.cpp',
+@@ -655,7 +655,7 @@
+     "/gfx/harfbuzz/src",
+ ]
+ 
+-if CONFIG['MOZ_WIDGET_TOOLKIT'] in ('gtk', 'android'):
++if CONFIG['MOZ_WIDGET_TOOLKIT'] in ('gtk', 'android', 'xevyron'):
+     LOCAL_INCLUDES += [
+         "/gfx/cairo/cairo/src",
+     ]
+--- a/gfx/thebes/gfxFT2FontList.cpp
++++ b/gfx/thebes/gfxFT2FontList.cpp
+@@ -7,7 +7,9 @@
+ #include "mozilla/MemoryReporting.h"
+ 
+ #include "mozilla/dom/ContentChild.h"
+-#include "gfxAndroidPlatform.h"
++#ifndef MOZ_WIDGET_XEVYRON
++#  include "gfxAndroidPlatform.h"
++#endif
+ #include "mozilla/Omnijar.h"
+ #include "mozilla/UniquePtr.h"
+ #include "mozilla/UniquePtrExtensions.h"
+@@ -15,8 +17,10 @@
+ 
+ #include "nsXULAppAPI.h"
+ #include <dirent.h>
+-#include <android/log.h>
+-#define ALOG(args...) __android_log_print(ANDROID_LOG_INFO, "Gecko", ##args)
++#ifndef MOZ_WIDGET_XEVYRON
++#  include <android/log.h>
++#  define ALOG(args...) __android_log_print(ANDROID_LOG_INFO, "Gecko", ##args)
++#endif
+ 
+ #include "ft2build.h"
+ #include FT_FREETYPE_H
+@@ -31,9 +35,17 @@
+ #include "gfxUserFontSet.h"
+ #include "gfxFontUtils.h"
+ #include "SharedFontList-impl.h"
+-#define StandardFonts
+-#include "StandardFonts-android.inc"
+-#undef StandardFonts
++#ifdef MOZ_WIDGET_XEVYRON
++// What Firefox brings along: the typefaces of the system as TrueType files.
++static const char* kBaseFonts_Xevyron[] = {
++    "Xevyron Mono",
++    "Xevyron Sans",
++};
++#else
++#  define StandardFonts
++#  include "StandardFonts-android.inc"
++#  undef StandardFonts
++#endif
+ #include "harfbuzz/hb-ot.h"  // for name ID constants
+ 
+ #include "nsServiceManagerUtils.h"
+@@ -968,12 +980,16 @@
+ }
+ 
+ gfxFT2FontList::gfxFT2FontList() : mJarModifiedTime(0) {
++#ifdef MOZ_WIDGET_XEVYRON
++  CheckFamilyList(kBaseFonts_Xevyron);
++#else
+   CheckFamilyList(kBaseFonts_Android);
+   CheckFamilyList(kBaseFonts_Android5_8);
+   CheckFamilyList(kBaseFonts_Android9_Higher);
+   CheckFamilyList(kBaseFonts_Android9_11);
+   CheckFamilyList(kBaseFonts_Android12_Higher);
+   CheckFamilyList(kLangPack_MFR_Android12_Higher);
++#endif
+ 
+   nsCOMPtr<nsIObserverService> obs = services::GetObserverService();
+   if (obs) {
+@@ -1266,6 +1282,50 @@
+   }
+ }
+ 
++#ifdef MOZ_WIDGET_XEVYRON
++
++FontVisibility gfxFT2FontList::GetVisibilityForFamily(
++    const nsACString& aName) const {
++  return FamilyInList(aName, kBaseFonts_Xevyron) ? FontVisibility::Base
++                                                 : FontVisibility::User;
++}
++
++nsTArray<std::pair<const char**, uint32_t>>
++gfxFT2FontList::GetFilteredPlatformFontLists() {
++  nsTArray<std::pair<const char**, uint32_t>> fontLists;
++  fontLists.AppendElement(
++      std::make_pair(kBaseFonts_Xevyron, std::size(kBaseFonts_Xevyron)));
++  return fontLists;
++}
++
++// The preferences for Unix say "serif", "sans-serif" and "monospace" for every
++// language and leave the rest to fontconfig. Here it is done in this place.
++// There is no typeface with serifs.
++bool gfxFT2FontList::FindAndAddFamiliesLocked(
++    FontVisibilityProvider* aFontVisibilityProvider,
++    StyleGenericFontFamily aGeneric, const nsACString& aFamily,
++    nsTArray<FamilyAndGeneric>* aOutput, FindFamiliesFlags aFlags,
++    gfxFontStyle* aStyle, nsAtom* aLanguage, gfxFloat aDevToCssSize) {
++  nsAutoCString family(aFamily);
++  if (!(aFlags & FindFamiliesFlags::eQuotedFamilyName)) {
++    ToLowerCase(family);
++    if (family.EqualsLiteral("monospace") || family.EqualsLiteral("mono")) {
++      family.AssignLiteral("Xevyron Mono");
++    } else if (family.EqualsLiteral("sans") ||
++               family.EqualsLiteral("sans serif") ||
++               StyleSingleFontFamily::Parse(family).IsGeneric()) {
++      family.AssignLiteral("Xevyron Sans");
++    } else {
++      family.Assign(aFamily);
++    }
++  }
++  return gfxPlatformFontList::FindAndAddFamiliesLocked(
++      aFontVisibilityProvider, aGeneric, family, aOutput, aFlags, aStyle,
++      aLanguage, aDevToCssSize);
++}
++
++#else
++
+ using Device = nsIGfxInfo::FontVisibilityDeviceDetermination;
+ FontVisibility gfxFT2FontList::GetVisibilityForFamily(
+     const nsACString& aName) const {
+@@ -1374,6 +1434,8 @@
+ 
+   return fontLists;
+ }
++
++#endif  // MOZ_WIDGET_XEVYRON
+ 
+ static void GetName(hb_face_t* aFace, hb_ot_name_id_t aNameID,
+                     nsACString& aName) {
+@@ -1552,7 +1614,13 @@
+   }
+   mFontNameCache->Init();
+ 
+-#if defined(MOZ_WIDGET_ANDROID)
++#ifdef MOZ_WIDGET_XEVYRON
++  // The system has its typefaces in a format of its own. Whoever puts others
++  // there will find them here; those of Firefox are in its folder, see below.
++  FindFontsInDir("/sys/fonts"_ns, mFontNameCache.get());
++#else
++
++#  if defined(MOZ_WIDGET_ANDROID)
+   // Android API 29+ provides system font and font matcher API for native code.
+ 
+   nsAutoCString androidFontsRoot = [&] {
+@@ -1600,7 +1668,7 @@
+   }
+ 
+   if (!useSystemFontAPI)
+-#endif
++#  endif
+   {
+     FindFontsInDir(androidFontsRoot, mFontNameCache.get());
+   }
+@@ -1614,14 +1682,22 @@
+     auto timer = glean::fontlist::bundledfonts_activate.Measure();
+     FindFontsInOmnijar(mFontNameCache.get());
+   }
++#endif  // MOZ_WIDGET_XEVYRON
+ 
+   // Look for downloaded fonts in a profile-agnostic "fonts" directory.
+   nsCOMPtr<nsIProperties> dirSvc =
+       do_GetService(NS_DIRECTORY_SERVICE_CONTRACTID);
+   if (dirSvc) {
+     nsCOMPtr<nsIFile> appDir;
+-    nsresult rv = dirSvc->Get(NS_XPCOM_CURRENT_PROCESS_DIR, NS_GET_IID(nsIFile),
+-                              getter_AddRefs(appDir));
++#ifdef MOZ_WIDGET_XEVYRON
++    // The current process dir is the one of the application, "browser", while
++    // the typefaces lie beside the program.
++    const char* where = NS_GRE_DIR;
++#else
++    const char* where = NS_XPCOM_CURRENT_PROCESS_DIR;
++#endif
++    nsresult rv =
++        dirSvc->Get(where, NS_GET_IID(nsIFile), getter_AddRefs(appDir));
+     if (NS_SUCCEEDED(rv)) {
+       appDir->AppendNative("fonts"_ns);
+       nsCString localPath;
+@@ -1931,6 +2007,8 @@
+   if (ff.IsNull()) {
+     ff = FindFamily(aFontVisibilityProvider, "Droid Sans"_ns);
+   }
++#elif defined(MOZ_WIDGET_XEVYRON)
++  ff = FindFamily(aFontVisibilityProvider, "Xevyron Sans"_ns);
+ #endif
+   /* TODO: what about Qt or other platforms that may use this? */
+   return ff;
+--- a/gfx/thebes/gfxFT2FontList.h
++++ b/gfx/thebes/gfxFT2FontList.h
+@@ -257,6 +257,15 @@
+   void FindFontsInDir(const nsCString& aDir, FontNameCache* aFNC)
+       MOZ_REQUIRES(mLock);
+ 
++#ifdef MOZ_WIDGET_XEVYRON
++  bool FindAndAddFamiliesLocked(
++      FontVisibilityProvider* aFontVisibilityProvider,
++      mozilla::StyleGenericFontFamily aGeneric, const nsACString& aFamily,
++      nsTArray<FamilyAndGeneric>* aOutput, FindFamiliesFlags aFlags,
++      gfxFontStyle* aStyle = nullptr, nsAtom* aLanguage = nullptr,
++      gfxFloat aDevToCssSize = 1.0) MOZ_REQUIRES(mLock) override;
++#endif
++
+   FontFamily GetDefaultFontForPlatform(
+       FontVisibilityProvider* aFontVisibilityProvider,
+       const gfxFontStyle* aStyle, nsAtom* aLanguage = nullptr)
+--- a/gfx/thebes/gfxFT2Fonts.cpp
++++ b/gfx/thebes/gfxFT2Fonts.cpp
+@@ -8,6 +8,9 @@
+ #elif defined(XP_WIN)
+ #  include "gfxWindowsPlatform.h"
+ #  define gfxToolkitPlatform gfxWindowsPlatform
++#elif defined(MOZ_WIDGET_XEVYRON)
++#  include "gfxXevyronPlatform.h"
++#  define gfxToolkitPlatform gfxXevyronPlatform
+ #elif defined(ANDROID)
+ #  include "gfxAndroidPlatform.h"
+ #  define gfxToolkitPlatform gfxAndroidPlatform
+--- a/gfx/thebes/gfxPlatform.cpp
++++ b/gfx/thebes/gfxPlatform.cpp
+@@ -82,6 +82,8 @@
+ #elif defined(MOZ_WIDGET_GTK)
+ #  include "gfxPlatformGtk.h"
+ #  include "DMABufFormats.h"
++#elif defined(MOZ_WIDGET_XEVYRON)
++#  include "gfxXevyronPlatform.h"
+ #elif defined(ANDROID)
+ #  include "gfxAndroidPlatform.h"
+ #endif
+@@ -791,6 +793,8 @@
+     sHasVariationFontSupport = gfxPlatformMac::CheckVariationFontSupport();
+ #elif defined(MOZ_WIDGET_GTK)
+     sHasVariationFontSupport = gfxPlatformGtk::CheckVariationFontSupport();
++#elif defined(MOZ_WIDGET_XEVYRON)
++    sHasVariationFontSupport = gfxXevyronPlatform::CheckVariationFontSupport();
+ #elif defined(ANDROID)
+     sHasVariationFontSupport = gfxAndroidPlatform::CheckVariationFontSupport();
+ #else
+@@ -916,6 +920,8 @@
+   gPlatform = new gfxPlatformMac;
+ #elif defined(MOZ_WIDGET_GTK)
+   gPlatform = new gfxPlatformGtk;
++#elif defined(MOZ_WIDGET_XEVYRON)
++  gPlatform = new gfxXevyronPlatform;
+ #elif defined(ANDROID)
+   gPlatform = new gfxAndroidPlatform;
+ #else
+--- /dev/null
++++ b/gfx/thebes/gfxXevyronPlatform.cpp
+@@ -0,0 +1,56 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "gfxXevyronPlatform.h"
++
++#include "gfxFT2FontList.h"
++#include "gfxImageSurface.h"
++#include "mozilla/gfx/2D.h"
++#include "VsyncSource.h"
++
++using namespace mozilla;
++using namespace mozilla::gfx;
++
++static FT_Library gPlatformFTLibrary = nullptr;
++
++gfxXevyronPlatform::gfxXevyronPlatform() {
++  gPlatformFTLibrary = Factory::NewFTLibrary();
++  MOZ_RELEASE_ASSERT(gPlatformFTLibrary);
++  Factory::SetFTLibrary(gPlatformFTLibrary);
++}
++
++gfxXevyronPlatform::~gfxXevyronPlatform() {
++  Factory::ReleaseFTLibrary(gPlatformFTLibrary);
++  gPlatformFTLibrary = nullptr;
++}
++
++already_AddRefed<gfxASurface> gfxXevyronPlatform::CreateOffscreenSurface(
++    const IntSize& aSize, gfxImageFormat aFormat) {
++  if (!Factory::AllowedSurfaceSize(aSize)) {
++    return nullptr;
++  }
++  RefPtr<gfxASurface> surface = new gfxImageSurface(aSize, aFormat);
++  return surface.forget();
++}
++
++bool gfxXevyronPlatform::CreatePlatformFontList() {
++  return gfxPlatformFontList::Initialize(new gfxFT2FontList);
++}
++
++void gfxXevyronPlatform::ReadSystemFontList(dom::SystemFontList* aFontList) {
++  gfxFT2FontList::PlatformFontList()->ReadSystemFontList(aFontList);
++}
++
++// These are asked first. After them every other typeface has its turn.
++void gfxXevyronPlatform::GetCommonFallbackFonts(
++    uint32_t aCh, Script aRunScript, FontPresentation aPresentation,
++    nsTArray<const char*>& aFontList) {
++  aFontList.AppendElement("Xevyron Sans");
++  aFontList.AppendElement("Xevyron Mono");
++}
++
++already_AddRefed<VsyncSource>
++gfxXevyronPlatform::CreateGlobalHardwareVsyncSource() {
++  return GetSoftwareVsyncSource();
++}
+--- /dev/null
++++ b/gfx/thebes/gfxXevyronPlatform.h
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef GFX_XEVYRON_PLATFORM_H
++#define GFX_XEVYRON_PLATFORM_H
++
++#include "gfxPlatform.h"
++
++// Drawing on Xevyron OS: FreeType for the typefaces, the processor for the
++// rest, and a timer for the rhythm of the screen.
++class gfxXevyronPlatform final : public gfxPlatform {
++ public:
++  gfxXevyronPlatform();
++  virtual ~gfxXevyronPlatform();
++
++  static gfxXevyronPlatform* GetPlatform() {
++    return static_cast<gfxXevyronPlatform*>(gfxPlatform::GetPlatform());
++  }
++
++  already_AddRefed<gfxASurface> CreateOffscreenSurface(
++      const IntSize& aSize, gfxImageFormat aFormat) override;
++
++  bool CreatePlatformFontList() override;
++  void ReadSystemFontList(mozilla::dom::SystemFontList* aFontList) override;
++  void GetCommonFallbackFonts(uint32_t aCh, Script aRunScript,
++                              FontPresentation aPresentation,
++                              nsTArray<const char*>& aFontList) override;
++
++  // The system draws letters where their outlines are, and so does Firefox.
++  bool FontHintingEnabled() override { return false; }
++
++  already_AddRefed<mozilla::gfx::VsyncSource> CreateGlobalHardwareVsyncSource()
++      override;
++
++  static bool CheckVariationFontSupport() { return true; }
++};
++
++#endif /* GFX_XEVYRON_PLATFORM_H */
+--- a/gfx/thebes/moz.build
++++ b/gfx/thebes/moz.build
+@@ -151,6 +151,20 @@
+             "XlibDisplay.cpp",
+         ]
+ 
++elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "xevyron":
++    EXPORTS += [
++        "gfxFT2FontBase.h",
++        "gfxFT2Fonts.h",
++        "gfxXevyronPlatform.h",
++    ]
++    SOURCES += [
++        "gfxFT2FontBase.cpp",
++        "gfxFT2FontList.cpp",
++        "gfxFT2Fonts.cpp",
++        "gfxFT2Utils.cpp",
++        "gfxXevyronPlatform.cpp",
++    ]
++
+ elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "windows":
+     EXPORTS += [
+         "gfxDWriteCommon.h",
+@@ -280,10 +294,10 @@
+     "/widget/gtk",
+ ]
+ 
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk"):
++if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "gtk", "xevyron"):
+     DEFINES["MOZ_ENABLE_FREETYPE"] = True
+ 
+-if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android"):
++if CONFIG["MOZ_WIDGET_TOOLKIT"] in ("android", "xevyron"):
+     CXXFLAGS += CONFIG["CAIRO_FT_CFLAGS"]
+ 
+ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk":
+--- a/gfx/webrender_bindings/Moz2DImageRenderer.cpp
++++ b/gfx/webrender_bindings/Moz2DImageRenderer.cpp
+@@ -188,7 +188,7 @@
+     if (!size.isValid()) {
+       return;
+     }
+-#  ifdef ANDROID
++#  if defined(ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+     FontType type = FontType::FREETYPE;
+ #  else
+     FontType type = FontType::FONTCONFIG;
+@@ -263,7 +263,7 @@
+       FontType::MAC;
+ #elif defined(XP_WIN)
+       FontType::DWRITE;
+-#elif defined(ANDROID)
++#elif defined(ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+       FontType::FREETYPE;
+ #else
+       FontType::FONTCONFIG;
+--- a/gfx/webrender_bindings/src/moz2d_renderer.rs
++++ b/gfx/webrender_bindings/src/moz2d_renderer.rs
+@@ -22,7 +22,6 @@
+ use std::collections::hash_map;
+ use std::collections::hash_map::HashMap;
+ use std::collections::Bound::Included;
+-use std::i32;
+ use std::mem;
+ use std::os::raw::c_void;
+ use std::ptr;
+@@ -338,7 +337,7 @@
+             .cache
+             .range((
+                 Included(CacheKey::new(*bounds, 0u32)),
+-                Included(CacheKey::new(*bounds, std::u32::MAX)),
++                Included(CacheKey::new(*bounds, u32::MAX)),
+             ))
+             .next()
+         {
+--- a/gfx/wr/webrender/Cargo.toml
++++ b/gfx/wr/webrender/Cargo.toml
+@@ -24,7 +24,6 @@
+ 
+ [build-dependencies]
+ build-parallel = "0.1.2"
+-glslopt = "0.1.14"
+ webrender_build = { version = "0.0.2", path = "../webrender_build" }
+ 
+ [dependencies]
+--- a/gfx/wr/webrender/build.rs
++++ b/gfx/wr/webrender/build.rs
+@@ -81,234 +81,14 @@
+     Ok(())
+ }
+ 
+-#[derive(Clone, Debug)]
+-struct ShaderOptimizationInput {
+-    shader_name: &'static str,
+-    config: String,
+-    gl_version: ShaderVersion,
+-}
+-
+-#[derive(Debug)]
+-struct ShaderOptimizationOutput {
+-    full_shader_name: String,
+-    gl_version: ShaderVersion,
+-    vert_file_path: PathBuf,
+-    frag_file_path: PathBuf,
+-    digest: ProgramSourceDigest,
+-}
+-
+-#[derive(Debug)]
+-struct ShaderOptimizationError {
+-    shader: ShaderOptimizationInput,
+-    message: String,
+-}
+-
+-/// Prepends the line number to each line of a shader source.
+-fn enumerate_shader_source_lines(shader_src: &str) -> String {
+-    // For some reason the glsl-opt errors are offset by 1 compared
+-    // to the provided shader source string.
+-    let mut out = format!("0\t|");
+-    for (n, line) in shader_src.split('\n').enumerate() {
+-        let line_number = n + 1;
+-        out.push_str(&format!("{}\t|{}\n", line_number, line));
+-    }
+-    out
+-}
+-
+-fn write_optimized_shaders(
+-    shader_dir: &Path,
+-    shader_file: &mut File,
+-    out_dir: &str,
+-) -> Result<(), std::io::Error> {
++/// Shaders are for a graphics card. On Xevyron OS the processor draws (swgl), so
++/// the optimizer, which is in C++, is not needed; the unoptimized ones are the
++/// fallback in any case.
++fn write_optimized_shaders(shader_file: &mut File) -> Result<(), std::io::Error> {
+     writeln!(
+         shader_file,
+-        "  pub static ref OPTIMIZED_SHADERS: HashMap<(ShaderVersion, &'static str), OptimizedSourceWithDigest> = {{"
+-    )?;
+-    writeln!(shader_file, "    let mut shaders = HashMap::new();")?;
+-
+-    // The full set of optimized shaders can be quite large, so only optimize
+-    // for the GL version we expect to be used on the target platform. If a different GL
+-    // version is used we will simply fall back to the unoptimized shaders.
+-    let shader_versions = match env::var("CARGO_CFG_TARGET_OS").as_ref().map(|s| &**s) {
+-        Ok("android") | Ok("windows") => [ShaderVersion::Gles],
+-        _ => [ShaderVersion::Gl],
+-    };
+-
+-    let mut shaders = Vec::default();
+-    for &gl_version in &shader_versions {
+-        let mut flags = ShaderFeatureFlags::all();
+-        if gl_version != ShaderVersion::Gl {
+-            flags.remove(ShaderFeatureFlags::GL);
+-        }
+-        if gl_version != ShaderVersion::Gles {
+-            flags.remove(ShaderFeatureFlags::GLES);
+-            flags.remove(ShaderFeatureFlags::TEXTURE_EXTERNAL);
+-        }
+-        if !matches!(
+-            env::var("CARGO_CFG_TARGET_OS").as_ref().map(|s| &**s),
+-            Ok("android")
+-        ) {
+-            flags.remove(ShaderFeatureFlags::TEXTURE_EXTERNAL_ESSL1);
+-        }
+-        // The optimizer cannot handle the required EXT_YUV_target extension
+-        flags.remove(ShaderFeatureFlags::TEXTURE_EXTERNAL_BT709);
+-        flags.remove(ShaderFeatureFlags::DITHERING);
+-
+-        for (shader_name, configs) in get_shader_features(flags) {
+-            for config in configs {
+-                shaders.push(ShaderOptimizationInput {
+-                    shader_name,
+-                    config,
+-                    gl_version,
+-                });
+-            }
+-        }
+-    }
+-
+-    let outputs = build_parallel::compile_objects::<_, _, ShaderOptimizationError, _>(
+-        &|shader: &ShaderOptimizationInput| {
+-            println!("Optimizing shader {:?}", shader);
+-            let target = match shader.gl_version {
+-                ShaderVersion::Gl => glslopt::Target::OpenGl,
+-                ShaderVersion::Gles => glslopt::Target::OpenGles30,
+-            };
+-            let glslopt_ctx = glslopt::Context::new(target);
+-
+-            let features = shader
+-                .config
+-                .split(",")
+-                .filter(|f| !f.is_empty())
+-                .collect::<Vec<_>>();
+-
+-            let (vert_src, frag_src) =
+-                build_shader_strings(shader.gl_version, &features, shader.shader_name, &|f| {
+-                    Cow::Owned(shader_source_from_file(
+-                        &shader_dir.join(&format!("{}.glsl", f)),
+-                    ))
+-                });
+-
+-            let full_shader_name = if shader.config.is_empty() {
+-                shader.shader_name.to_string()
+-            } else {
+-                format!("{}_{}", shader.shader_name, shader.config.replace(",", "_"))
+-            };
+-
+-            // Compute a digest of the optimized shader sources. We store this
+-            // as a literal alongside the source string so that we don't need
+-            // to hash large strings at runtime.
+-            let mut hasher = DefaultHasher::new();
+-
+-            let [vert_file_path, frag_file_path] = [
+-                (glslopt::ShaderType::Vertex, vert_src, "vert"),
+-                (glslopt::ShaderType::Fragment, frag_src, "frag"),
+-            ]
+-            .map(|(shader_type, shader_src, extension)| {
+-                let output = glslopt_ctx.optimize(shader_type, shader_src.clone());
+-                if !output.get_status() {
+-                    let source = enumerate_shader_source_lines(&shader_src);
+-                    return Err(ShaderOptimizationError {
+-                        shader: shader.clone(),
+-                        message: format!("{}\n{}", source, output.get_log()),
+-                    });
+-                }
+-
+-                let shader_path = Path::new(out_dir).join(format!(
+-                    "{}_{:?}.{}",
+-                    full_shader_name, shader.gl_version, extension
+-                ));
+-                write_optimized_shader_file(
+-                    &shader_path,
+-                    output.get_output().unwrap(),
+-                    &shader.shader_name,
+-                    &features,
+-                    &mut hasher,
+-                );
+-                Ok(shader_path)
+-            });
+-
+-            let vert_file_path = vert_file_path?;
+-            let frag_file_path = frag_file_path?;
+-
+-            println!("Finished optimizing shader {:?}", shader);
+-
+-            Ok(ShaderOptimizationOutput {
+-                full_shader_name,
+-                gl_version: shader.gl_version,
+-                vert_file_path,
+-                frag_file_path,
+-                digest: hasher.into(),
+-            })
+-        },
+-        &shaders,
+-    );
+-
+-    match outputs {
+-        Ok(mut outputs) => {
+-            // Sort the shader list so that the shaders.rs file is filled
+-            // deterministically.
+-            outputs.sort_by(|a, b| {
+-                (a.gl_version, a.full_shader_name.clone())
+-                    .cmp(&(b.gl_version, b.full_shader_name.clone()))
+-            });
+-
+-            for shader in outputs {
+-                writeln!(
+-                    shader_file,
+-                    "    shaders.insert(({}, \"{}\"), OptimizedSourceWithDigest {{",
+-                    shader.gl_version.variant_name(),
+-                    shader.full_shader_name,
+-                )?;
+-                writeln!(
+-                    shader_file,
+-                    "        vert_source: include_str!(\"{}\"),",
+-                    escape_include_path(&shader.vert_file_path),
+-                )?;
+-                writeln!(
+-                    shader_file,
+-                    "        frag_source: include_str!(\"{}\"),",
+-                    escape_include_path(&shader.frag_file_path),
+-                )?;
+-                writeln!(shader_file, "        digest: \"{}\",", shader.digest)?;
+-                writeln!(shader_file, "    }});")?;
+-            }
+-        }
+-        Err(err) => match err {
+-            build_parallel::Error::BuildError(err) => {
+-                panic!("Error optimizing shader {:?}: {}", err.shader, err.message)
+-            }
+-            _ => panic!("Error optimizing shaders."),
+-        },
+-    }
+-
+-    writeln!(shader_file, "    shaders")?;
+-    writeln!(shader_file, "  }};")?;
+-
+-    Ok(())
+-}
+-
+-fn write_optimized_shader_file(
+-    path: &Path,
+-    source: &str,
+-    shader_name: &str,
+-    features: &[&str],
+-    hasher: &mut DefaultHasher,
+-) {
+-    let mut file = File::create(&path).unwrap();
+-    for (line_number, line) in source.lines().enumerate() {
+-        // We embed the shader name and features as a comment in the
+-        // source to make debugging easier.
+-        // The #version directive must be on the first line so we insert
+-        // the extra information on the next line.
+-        if line_number == 1 {
+-            let prelude = format!("// {}\n// features: {:?}\n\n", shader_name, features);
+-            file.write_all(prelude.as_bytes()).unwrap();
+-            hasher.write(prelude.as_bytes());
+-        }
+-        file.write_all(line.as_bytes()).unwrap();
+-        file.write_all("\n".as_bytes()).unwrap();
+-        hasher.write(line.as_bytes());
+-        hasher.write("\n".as_bytes());
+-    }
++        "  pub static ref OPTIMIZED_SHADERS: HashMap<(ShaderVersion, &'static str), OptimizedSourceWithDigest> = HashMap::new();"
++    )
+ }
+ 
+ fn main() -> Result<(), std::io::Error> {
+@@ -347,7 +127,7 @@
+ 
+     write_unoptimized_shaders(glsl_files, &mut shader_file)?;
+     writeln!(shader_file, "")?;
+-    write_optimized_shaders(&res_dir, &mut shader_file, &out_dir)?;
++    write_optimized_shaders(&mut shader_file)?;
+     writeln!(shader_file, "}}")?;
+ 
+     Ok(())
+--- a/gfx/wr/wr_glyph_rasterizer/src/platform/unix/font.rs
++++ b/gfx/wr/wr_glyph_rasterizer/src/platform/unix/font.rs
+@@ -26,7 +26,7 @@
+ use crate::rasterizer::{FontInstance, GlyphFormat, GlyphKey};
+ use crate::rasterizer::{GlyphRasterError, GlyphRasterResult, RasterizedGlyph};
+ use crate::types::FastHashMap;
+-#[cfg(any(not(target_os = "android"), feature = "dynamic_freetype"))]
++#[cfg(any(not(any(target_os = "android", target_os = "xevyron")), feature = "dynamic_freetype"))]
+ use libc::{dlsym, RTLD_DEFAULT};
+ use libc::free;
+ use std::{cmp, mem, ptr, slice};
+@@ -76,7 +76,7 @@
+ }
+ 
+ // Use dlsym to check for symbols. If not available. just return an unimplemented error.
+-#[cfg(any(not(target_os = "android"), feature = "dynamic_freetype"))]
++#[cfg(any(not(any(target_os = "android", target_os = "xevyron")), feature = "dynamic_freetype"))]
+ macro_rules! ft_dyn_fn {
+     ($func_name:ident($($arg_name:ident:$arg_type:ty),*) -> FT_Error) => {
+         #[allow(non_snake_case)]
+@@ -99,7 +99,7 @@
+ }
+ 
+ // On Android, just statically link in the symbols...
+-#[cfg(all(target_os = "android", not(feature = "dynamic_freetype")))]
++#[cfg(all(any(target_os = "android", target_os = "xevyron"), not(feature = "dynamic_freetype")))]
+ macro_rules! ft_dyn_fn {
+     ($($proto:tt)+) => { extern "C" { fn $($proto)+; } }
+ }
+--- a/intl/locale/moz.build
++++ b/intl/locale/moz.build
+@@ -14,7 +14,7 @@
+     DIRS += ["windows"]
+ elif toolkit in ("cocoa", "uikit"):
+     DIRS += ["mac"]
+-elif toolkit == "gtk":
++elif toolkit in ("gtk", "xevyron"):
+     DIRS += ["gtk"]
+ elif toolkit == "android":
+     DIRS += ["android"]
+--- a/ipc/chromium/moz.build
++++ b/ipc/chromium/moz.build
+@@ -125,6 +125,12 @@
+         DEFINES["ANDROID"] = True
+         DEFINES["_POSIX_MONOTONIC_CLOCK"] = 0
+ 
++if CONFIG["TARGET_KERNEL"] == "Xevyron":
++    SOURCES += [
++        "src/base/process_util_xevyron.cc",
++        "src/base/time_posix.cc",
++    ]
++
+ if CONFIG["TARGET_KERNEL"] == "SunOS":
+     SOURCES += [
+         "src/base/process_util_linux.cc",
+--- a/ipc/chromium/src/base/message_loop.cc
++++ b/ipc/chromium/src/base/message_loop.cc
+@@ -280,6 +280,8 @@
+ #  elif defined(XP_LINUX) || defined(__DragonFly__) || defined(XP_FREEBSD) || \
+       defined(XP_NETBSD) || defined(XP_OPENBSD)
+     pump_ = new base::MessagePumpForUI();
++#  elif defined(__xevyron__)
++    pump_ = new base::MessagePumpDefault();
+ #  endif  // XP_LINUX
+   } else if (type_ == TYPE_IO) {
+ #  if defined(XP_DARWIN)
+--- a/ipc/chromium/src/base/platform_thread.h
++++ b/ipc/chromium/src/base/platform_thread.h
+@@ -23,7 +23,7 @@
+ #  include <pthread.h>
+ typedef pthread_t PlatformThreadHandle;
+ #  if defined(XP_LINUX) || defined(XP_OPENBSD) || defined(XP_SOLARIS) || \
+-      defined(__GLIBC__)
++      defined(__GLIBC__) || defined(__xevyron__)
+ #    include <unistd.h>
+ typedef pid_t PlatformThreadId;
+ #  elif defined(__DragonFly__) || defined(XP_FREEBSD) || defined(XP_NETBSD)
+--- a/ipc/chromium/src/base/platform_thread_posix.cc
++++ b/ipc/chromium/src/base/platform_thread_posix.cc
+@@ -50,6 +50,8 @@
+   return port;
+ #elif defined(XP_LINUX)
+   return syscall(__NR_gettid);
++#elif defined(__xevyron__)
++  return gettid();
+ #elif defined(XP_OPENBSD) || defined(XP_SOLARIS) || defined(__GLIBC__)
+   return (intptr_t)(pthread_self());
+ #elif defined(XP_NETBSD)
+--- a/ipc/chromium/src/base/process_util_posix.cc
++++ b/ipc/chromium/src/base/process_util_posix.cc
+@@ -39,7 +39,7 @@
+ // long time and OpenBSD seems to be the only Unix we target that
+ // doesn't have it.  Note that `waitid` is used to resolve a conflict
+ // with the crash reporter, which isn't available on OpenBSD.
+-#ifndef __OpenBSD__
++#if !defined(__OpenBSD__) && !defined(__xevyron__)
+ #  define HAVE_WAITID
+ #endif
+ 
+@@ -135,6 +135,10 @@
+   static const rlim_t kSystemDefaultMaxFds = 1024;
+   // at least /dev/fd will exist
+   static const char kFDDir[] = "/dev/fd";
++#elif defined(__xevyron__)
++  // There is no such folder, so every number is tried.
++  static const rlim_t kSystemDefaultMaxFds = 1024;
++  static const char kFDDir[] = "/dev/fd";
+ #endif
+ 
+   // Get the maximum number of FDs possible.
+--- /dev/null
++++ b/ipc/chromium/src/base/process_util_xevyron.cc
+@@ -0,0 +1,87 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++// There is no fork() on this system. posix_spawn() hands on 0, 1, 2 and what
++// adddup2 names; every other descriptor stays here, so nothing has to be closed.
++
++#include "base/process_util.h"
++
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include <string>
++
++#include "base/eintr_wrapper.h"
++#include "base/logging.h"
++#include "mozilla/Result.h"
++#include "mozilla/ScopeExit.h"
++#include "mozilla/ipc/FileDescriptorShuffle.h"
++#include "mozilla/ipc/LaunchError.h"
++
++namespace {
++
++MOZ_RUNINIT static mozilla::EnvironmentLog gProcessLog("MOZ_PROCESS_LOG");
++
++}  // namespace
++
++namespace base {
++
++Result<Ok, LaunchError> LaunchApp(const std::vector<std::string>& argv,
++                                  LaunchOptions&& options,
++                                  ProcessHandle* process_handle) {
++  mozilla::UniquePtr<char*[]> argv_cstr(new char*[argv.size() + 1]);
++  for (size_t i = 0; i < argv.size(); i++) {
++    argv_cstr[i] = const_cast<char*>(argv[i].c_str());
++  }
++  argv_cstr[argv.size()] = nullptr;
++
++  EnvironmentArray env_storage;
++  const EnvironmentArray& envp =
++      options.full_env ? options.full_env
++                       : (env_storage = BuildEnvironmentArray(options.env_map));
++
++  mozilla::ipc::FileDescriptorShuffle shuffle;
++  if (!shuffle.Init(options.fds_to_remap)) {
++    CHROMIUM_LOG(WARNING) << "FileDescriptorShuffle::Init failed";
++    return Err(LaunchError("FileDescriptorShuffle", errno));
++  }
++
++  posix_spawn_file_actions_t actions;
++  if (int err = posix_spawn_file_actions_init(&actions)) {
++    return Err(LaunchError("posix_spawn_file_actions_init", err));
++  }
++  auto guard = mozilla::MakeScopeExit(
++      [&actions] { posix_spawn_file_actions_destroy(&actions); });
++
++  for (const auto& fds : shuffle.Dup2Sequence()) {
++    if (int err = posix_spawn_file_actions_adddup2(&actions, fds.first,
++                                                   fds.second)) {
++      return Err(LaunchError("posix_spawn_file_actions_adddup2", err));
++    }
++  }
++  if (!options.workdir.empty()) {
++    if (int err = posix_spawn_file_actions_addchdir_np(
++            &actions, options.workdir.c_str())) {
++      return Err(LaunchError("posix_spawn_file_actions_addchdir", err));
++    }
++  }
++
++  pid_t pid = 0;
++  if (int err = posix_spawn(&pid, argv_cstr[0], &actions, nullptr,
++                            argv_cstr.get(), envp.get())) {
++    CHROMIUM_LOG(WARNING) << "posix_spawn failed: " << strerror(err);
++    return Err(LaunchError("posix_spawn", err));
++  }
++
++  gProcessLog.print("==> process %d launched child process %d\n",
++                    GetCurrentProcId(), pid);
++  if (options.wait) HANDLE_EINTR(waitpid(pid, nullptr, 0));
++
++  if (process_handle) *process_handle = pid;
++
++  return Ok();
++}
++
++}  // namespace base
+--- a/ipc/chromium/src/chrome/common/process_watcher_posix_sigchld.cc
++++ b/ipc/chromium/src/chrome/common/process_watcher_posix_sigchld.cc
+@@ -5,6 +5,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <mutex>
++#include <pthread.h>
+ #include <signal.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
+@@ -382,6 +383,28 @@
+   }
+ };
+ 
++#ifdef __xevyron__
++// No signal says that a process has ended. While one is expected to do that,
++// which is a short time, a thread wakes the ProcessCleaner again and again.
++static mozilla::Atomic<bool> gLooking;
++
++static void* LookAgain(void*) {
++  for (;;) {
++    usleep(50000);
++    {
++      auto lock = gPendingChildren.Lock();
++      auto& children = lock.ref();
++      if (gProcessWatcherShutdown || !children || children->IsEmpty()) {
++        gLooking = false;
++        return nullptr;
++      }
++    }
++    char msg = 0;
++    HANDLE_EINTR(write(gSignalPipe[1], &msg, 1));
++  }
++}
++#endif
++
+ static void HandleSigChld(int signum) {
+   DCHECK(signum == SIGCHLD);
+   char msg = 0;
+@@ -565,4 +588,12 @@
+     child.mForce = DelayedKill(process);
+   }
+   children->AppendElement(std::move(child));
+-}
++#ifdef __xevyron__
++  // The lock is held here, and where the thread decides to end.
++  if (!gLooking) {
++    pthread_t thread;
++    gLooking = pthread_create(&thread, nullptr, LookAgain, nullptr) == 0;
++    if (gLooking) pthread_detach(thread);
++  }
++#endif
++}
+--- /dev/null
++++ b/ipc/chromium/src/third_party/libevent/xevyron/event2/event-config.h
+@@ -0,0 +1,34 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/* The same as on Linux, without what this system does not have. */
++#include "../../linux/event2/event-config.h"
++
++#undef EVENT__HAVE_EPOLL
++#undef EVENT__HAVE_EPOLL_CREATE1
++#undef EVENT__HAVE_EPOLL_CTL
++#undef EVENT__HAVE_EVENTFD
++#undef EVENT__HAVE_FD_MASK
++#undef EVENT__HAVE_GETIFADDRS
++#undef EVENT__HAVE_GETSERVBYNAME
++#undef EVENT__HAVE_IFADDRS_H
++#undef EVENT__HAVE_LIBZ
++#undef EVENT__HAVE_SENDFILE
++#undef EVENT__HAVE_SETRLIMIT
++#undef EVENT__HAVE_SPLICE
++#undef EVENT__HAVE_STRUCT_IN6_ADDR_S6_ADDR16
++#undef EVENT__HAVE_STRUCT_IN6_ADDR_S6_ADDR32
++#undef EVENT__HAVE_SYS_EPOLL_H
++#undef EVENT__HAVE_SYS_EVENTFD_H
++#undef EVENT__HAVE_SYS_QUEUE_H
++#undef EVENT__HAVE_SYS_SENDFILE_H
++#undef EVENT__HAVE_SYS_TIMERFD_H
++#undef EVENT__HAVE_TAILQFOREACH
++#undef EVENT__HAVE_ZLIB_H
++#undef EVENT__HAVE_DECL_CTL_KERN
++#undef EVENT__HAVE_ARC4RANDOM
++#define EVENT__HAVE_ARC4RANDOM 1
++#undef EVENT__HAVE_ARC4RANDOM_BUF
++#define EVENT__HAVE_ARC4RANDOM_BUF 1
++#define EVENT__HAVE_STRLCPY 1
+--- a/ipc/chromium/src/third_party/libeventcommon.mozbuild
++++ b/ipc/chromium/src/third_party/libeventcommon.mozbuild
+@@ -10,6 +10,8 @@
+     libevent_include_suffix = 'solaris'
+ elif CONFIG['TARGET_OS'] == 'Android':
+     libevent_include_suffix = 'android'
++elif CONFIG['TARGET_KERNEL'] == 'Xevyron':
++    libevent_include_suffix = 'xevyron'
+ else:
+     libevent_include_suffix = 'linux'
+ 
+--- a/ipc/glue/CrossProcessMutex.h
++++ b/ipc/glue/CrossProcessMutex.h
+@@ -11,7 +11,8 @@
+ #if defined(XP_WIN)
+ #  include "mozilla/UniquePtrExtensions.h"
+ #endif
+-#if !defined(XP_WIN) && !defined(XP_NETBSD) && !defined(XP_OPENBSD)
++#if !defined(XP_WIN) && !defined(XP_NETBSD) && !defined(XP_OPENBSD) && \
++    !defined(__xevyron__)
+ #  include <pthread.h>
+ #  include "mozilla/ipc/SharedMemoryMapping.h"
+ #  include "mozilla/Atomics.h"
+@@ -36,7 +37,8 @@
+ namespace mozilla {
+ #if defined(XP_WIN)
+ typedef mozilla::UniqueFileHandle CrossProcessMutexHandle;
+-#elif !defined(XP_NETBSD) && !defined(XP_OPENBSD)
++#elif !defined(XP_NETBSD) && !defined(XP_OPENBSD) && \
++    !defined(__xevyron__)
+ typedef mozilla::ipc::MutableSharedMemoryHandle CrossProcessMutexHandle;
+ #else
+ // Stub for other platforms. We can't use uintptr_t here since different
+@@ -101,7 +103,8 @@
+ 
+ #if defined(XP_WIN)
+   HANDLE mMutex;
+-#elif !defined(XP_NETBSD) && !defined(XP_OPENBSD)
++#elif !defined(XP_NETBSD) && !defined(XP_OPENBSD) && \
++    !defined(__xevyron__)
+   mozilla::ipc::SharedMemoryMappingWithHandle mSharedBuffer;
+   pthread_mutex_t* mMutex;
+   mozilla::Atomic<int32_t>* mCount;
+--- a/ipc/glue/GeckoChildProcessHost.cpp
++++ b/ipc/glue/GeckoChildProcessHost.cpp
+@@ -340,6 +340,8 @@
+   virtual Result<Ok, LaunchError> DoSetup() override;
+ };
+ typedef LinuxProcessLauncher ProcessLauncher;
++#  elif defined(MOZ_WIDGET_XEVYRON)
++typedef PosixProcessLauncher ProcessLauncher;
+ #  elif defined(MOZ_WIDGET_UIKIT)
+ class IosProcessLauncher : public PosixProcessLauncher {
+  public:
+--- a/ipc/glue/SharedMemoryPlatform_posix.cpp
++++ b/ipc/glue/SharedMemoryPlatform_posix.cpp
+@@ -109,6 +109,13 @@
+   return rofd;
+ }
+ 
++#  elif defined(__xevyron__)
++#    define USE_MEMFD_CREATE 1
++
++// The system can make a descriptor that only reads, for the same contents.
++
++static int DupReadOnly(int aFd) { return fcntl(aFd, F_DUPFD_RDONLY, 0); }
++
+ #  else  // unhandled OS
+ #    warning "OS has memfd_create but no DupReadOnly implementation"
+ #  endif  // OS selection
+@@ -120,7 +127,11 @@
+ static Maybe<unsigned> HaveMemfd() {
+ #ifdef USE_MEMFD_CREATE
+   static const Maybe<unsigned> kHave = []() -> Maybe<unsigned> {
++#  ifdef MFD_ALLOW_SEALING
+     unsigned flags = MFD_CLOEXEC | MFD_ALLOW_SEALING;
++#  else
++    unsigned flags = MFD_CLOEXEC;
++#  endif
+ #  ifdef MFD_NOEXEC_SEAL
+     flags |= MFD_NOEXEC_SEAL;
+ #  endif
+@@ -353,7 +364,10 @@
+ }
+ 
+ bool Platform::Freeze(FreezableHandle& aHandle) {
+-#ifdef USE_MEMFD_CREATE
++#if defined(__xevyron__)
++  // There are no seals. Nobody can write through the frozen descriptor, or
++  // change the size.
++#elif defined(USE_MEMFD_CREATE)
+ #  ifdef MOZ_VALGRIND
+   // Valgrind allows memfd_create but doesn't understand F_ADD_SEALS.
+   static const bool haveSeals = RUNNING_ON_VALGRIND == 0;
+--- a/ipc/glue/moz.build
++++ b/ipc/glue/moz.build
+@@ -84,7 +84,7 @@
+     SOURCES += [
+         "CrossProcessMutex_windows.cpp",
+     ]
+-elif not CONFIG["OS_ARCH"] in ("NetBSD", "OpenBSD"):
++elif not CONFIG["OS_ARCH"] in ("NetBSD", "OpenBSD", "Xevyron"):
+     UNIFIED_SOURCES += [
+         "CrossProcessMutex_posix.cpp",
+     ]
+--- a/js/src/jit/x86-shared/Assembler-x86-shared.cpp
++++ b/js/src/jit/x86-shared/Assembler-x86-shared.cpp
+@@ -342,9 +342,9 @@
+   static constexpr int POPCNTBit = 1 << 23;
+   popcntPresent = (flagsEcx & POPCNTBit);
+ 
+-  // Use the avxEnabled flag to enable/disable FMA.
++  // FMA uses the registers of AVX, so it needs a system that saves them, too.
+   static constexpr int FMABit = 1 << 12;
+-  fmaPresent = (flagsEcx & FMABit) && avxEnabled;
++  fmaPresent = (flagsEcx & FMABit) && avxPresent;
+ 
+   // Support for the F16C instruction set. Requires AVX support.
+   static constexpr int F16CBit = 1 << 29;
+--- a/js/src/shell/js.cpp
++++ b/js/src/shell/js.cpp
+@@ -14596,7 +14596,7 @@
+ 
+   // See the default set for
+   // javascript.options.content_process_write_protect_code
+-#if !defined(XP_OPENBSD)
++#if !defined(XP_OPENBSD) && !defined(__xevyron__)
+   jit::JitOptions.maybeSetWriteProtectCode(false);
+ #endif
+ 
+--- a/js/src/wasm/WasmSignalHandlers.cpp
++++ b/js/src/wasm/WasmSignalHandlers.cpp
+@@ -113,7 +113,7 @@
+ #      define R01_sig(p) ((p)->sc_frame.fixreg[1])
+ #      define R32_sig(p) ((p)->sc_frame.srr0)
+ #    endif
+-#  elif defined(__linux__) || defined(__sun)
++#  elif defined(__linux__) || defined(__sun) || defined(__xevyron__)
+ #    if defined(__linux__)
+ #      define EIP_sig(p) ((p)->uc_mcontext.gregs[REG_EIP])
+ #      define EBP_sig(p) ((p)->uc_mcontext.gregs[REG_EBP])
+--- a/layout/base/nsLayoutUtils.cpp
++++ b/layout/base/nsLayoutUtils.cpp
+@@ -9788,6 +9788,10 @@
+   // UI font-size.
+   aName = u"sans-serif"_ns;
+   aStyle.size = 15;
++#elif defined(MOZ_WIDGET_XEVYRON)
++  // The size of the texts of the system's own programs.
++  aName = u"sans-serif"_ns;
++  aStyle.size = 13;
+ #else
+ #  error "Unknown platform"
+ #endif
+--- a/layout/style/nsMediaFeatures.cpp
++++ b/layout/style/nsMediaFeatures.cpp
+@@ -256,7 +256,7 @@
+ #elif defined(ANDROID)
+     case StylePlatform::Android:
+       return true;
+-#elif defined(MOZ_WIDGET_GTK)
++#elif defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+     case StylePlatform::Linux:
+       return true;
+ #elif defined(XP_MACOSX)
+--- a/media/ffvpx/config_override.h
++++ b/media/ffvpx/config_override.h
+@@ -111,6 +111,13 @@
+   #define CONFIG_VP8_MEDIACODEC_ENCODER 0
+   #define CONFIG_VP9_MEDIACODEC_ENCODER 0
+   #define CONFIG_AV1_MEDIACODEC_ENCODER 0
++
++#ifdef __xevyron__
++// What the processor can do is asked of the processor itself.
++#  undef HAVE_GETAUXVAL
++#  define HAVE_GETAUXVAL 0
++#endif
++
+ #endif
+ 
+ #define CONFIG_H264_MEDIACODEC_DECODER_EXTRADATA 0
+--- a/mfbt/Vector.h
++++ b/mfbt/Vector.h
+@@ -1127,6 +1127,11 @@
+   if (aRequestedSize <= mTail.mReserved) {
+     return true;
+   }
++#elif defined(JS_OOM_BREAKPOINT)
++  // Without mReserved the capacity has to do: what was reserved must not fail.
++  if (aRequestedSize <= mTail.mCapacity) {
++    return true;
++  }
+ #endif
+ 
+   return allocPolicy().checkSimulatedOOM();
+--- a/modules/libpref/init/StaticPrefList.yaml
++++ b/modules/libpref/init/StaticPrefList.yaml
+@@ -7769,7 +7769,7 @@
+   value: false
+   mirror: always
+ 
+-#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_ANDROID)
++#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+   # -1 = disabled (no preblend, original behavior)
+   #  0 = sRGB transfer
+   # >0 = value/100.0 exponent
+@@ -10035,7 +10035,7 @@
+ # or executable but never both at the same time. OpenBSD defaults to W^X.
+ - name: javascript.options.content_process_write_protect_code
+   type: bool
+-#if defined(XP_OPENBSD)
++#if defined(XP_OPENBSD) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12391,7 +12391,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12435,7 +12435,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12468,7 +12468,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12487,7 +12487,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12506,7 +12506,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12525,7 +12525,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+@@ -12553,7 +12553,7 @@
+   value: true
+ #elif defined(XP_OPENBSD)
+   value: true
+-#elif defined(XP_SOLARIS)
++#elif defined(XP_SOLARIS) || defined(MOZ_WIDGET_XEVYRON)
+   value: true
+ #else
+   value: false
+--- a/mozglue/misc/TimeStamp_posix.cpp
++++ b/mozglue/misc/TimeStamp_posix.cpp
+@@ -11,7 +11,9 @@
+ // obtained with this API; see TimeDuration::Resolution;
+ //
+ 
+-#include <sys/syscall.h>
++#ifndef __xevyron__
++#  include <sys/syscall.h>
++#endif
+ #include <time.h>
+ #include <unistd.h>
+ #include <string.h>
+--- a/netwerk/base/nsNetUtil.cpp
++++ b/netwerk/base/nsNetUtil.cpp
+@@ -102,7 +102,7 @@
+ #include "nsSocketTransportService2.h"
+ #include "nsViewSourceHandler.h"
+ #include "nsJARURI.h"
+-#ifndef XP_IOS
++#if !defined(XP_IOS) && !defined(MOZ_WIDGET_XEVYRON)
+ #  include "nsIconURI.h"
+ #endif
+ #include "nsAboutProtocolHandler.h"
+@@ -2032,7 +2032,7 @@
+         .Finalize(aURI);
+   }
+ 
+-#ifndef XP_IOS
++#if !defined(XP_IOS) && !defined(MOZ_WIDGET_XEVYRON)
+   if (scheme.EqualsLiteral("moz-icon")) {
+     return NS_MutateURI(new nsMozIconURI::Mutator())
+         .SetSpec(aSpec)
+--- a/netwerk/build/components.conf
++++ b/netwerk/build/components.conf
+@@ -884,6 +884,12 @@
+         'headers': ['/netwerk/system/android/nsAndroidNetworkLinkService.h'],
+         'init_method': 'Init',
+     }
++elif toolkit == 'xevyron':
++    link_service = {
++        'type': 'nsNetworkLinkService',
++        'headers': ['/netwerk/system/xevyron/nsNetworkLinkService.h'],
++        'init_method': 'Init',
++    }
+ elif buildconfig.substs['OS_ARCH'] == 'Linux':
+     link_service = {
+         'type': 'nsNetworkLinkService',
+--- a/netwerk/socket/neqo_glue/Cargo.toml
++++ b/netwerk/socket/neqo_glue/Cargo.toml
+@@ -22,11 +22,13 @@
+ log = "0.4.0"
+ qlog = "0.16"
+ libc = "0.2.0"
+-rustix = { version = "1.1", default-features = false, features = ["fs", "net"] }
+ static_assertions = "1.1"
+ static_prefs = { path = "../../../modules/libpref/init/static_prefs"}
+ uuid = { version = "1.0", features = ["v4"] }
+ zlib-rs = { version = "0.6", features = ["avx512"] }
++
++[target.'cfg(target_vendor = "apple")'.dependencies]
++rustix = { version = "1.1", default-features = false, features = ["fs", "net"] }
+ 
+ [target.'cfg(target_os = "windows")'.dependencies]
+ winapi = {version = "0.3", features = ["ws2def"] }
+--- a/netwerk/system/moz.build
++++ b/netwerk/system/moz.build
+@@ -17,6 +17,9 @@
+ elif CONFIG["OS_ARCH"] == "Linux":
+     DIRS += ["linux", "netlink"]
+ 
++elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "xevyron":
++    DIRS += ["xevyron"]
++
+ SOURCES += [
+     "LinkServiceCommon.cpp",
+ ]
+--- /dev/null
++++ b/netwerk/system/xevyron/moz.build
+@@ -0,0 +1,13 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++SOURCES += [
++    "nsNetworkLinkService.cpp",
++]
++
++LOCAL_INCLUDES += [
++    "/netwerk/base",
++]
++
++FINAL_LIBRARY = "xul"
+--- /dev/null
++++ b/netwerk/system/xevyron/nsNetworkLinkService.cpp
+@@ -0,0 +1,152 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsNetworkLinkService.h"
++
++#include <ifaddrs.h>
++#include <netinet/in.h>
++
++#include "../LinkServiceCommon.h"
++#include "mozilla/Base64.h"
++#include "mozilla/SHA1.h"
++#include "mozilla/Services.h"
++#include "nsIObserverService.h"
++#include "nsNetAddr.h"
++#include "nsThreadUtils.h"
++
++using namespace mozilla;
++
++static const uint32_t kLookEveryMs = 3000;
++
++// The connection as a text. Empty means that there is none.
++static nsCString Connection() {
++  nsCString text;
++  struct ifaddrs* list;
++  if (getifaddrs(&list)) {
++    return text;
++  }
++  for (struct ifaddrs* i = list; i; i = i->ifa_next) {
++    if ((i->ifa_flags & IFF_RUNNING) && i->ifa_addr && i->ifa_netmask) {
++      text.AppendPrintf(
++          "%s %08x/%08x;", i->ifa_name,
++          reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr,
++          reinterpret_cast<sockaddr_in*>(i->ifa_netmask)->sin_addr.s_addr);
++    }
++  }
++  freeifaddrs(list);
++  return text;
++}
++
++NS_IMPL_ISUPPORTS(nsNetworkLinkService, nsINetworkLinkService, nsIObserver,
++                  nsITimerCallback, nsINamed)
++
++nsresult nsNetworkLinkService::Init() {
++  nsCOMPtr<nsIObserverService> observers = services::GetObserverService();
++  NS_ENSURE_TRUE(observers, NS_ERROR_FAILURE);
++  nsresult rv =
++      observers->AddObserver(this, "xpcom-shutdown-threads", false);
++  NS_ENSURE_SUCCESS(rv, rv);
++  mSeen = Connection();
++  return NS_NewTimerWithCallback(getter_AddRefs(mTimer), this, kLookEveryMs,
++                                 nsITimer::TYPE_REPEATING_SLACK_LOW_PRIORITY);
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::Observe(nsISupports*, const char*, const char16_t*) {
++  if (mTimer) {
++    mTimer->Cancel();
++    mTimer = nullptr;
++  }
++  if (nsCOMPtr<nsIObserverService> observers =
++          services::GetObserverService()) {
++    observers->RemoveObserver(this, "xpcom-shutdown-threads");
++  }
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::Notify(nsITimer*) {
++  nsCString now = Connection();
++  if (now == mSeen) {
++    return NS_OK;
++  }
++  const char16_t* what = now.IsEmpty()     ? u"" NS_NETWORK_LINK_DATA_DOWN
++                         : mSeen.IsEmpty() ? u"" NS_NETWORK_LINK_DATA_UP
++                                           : u"" NS_NETWORK_LINK_DATA_CHANGED;
++  mSeen = now;
++  if (nsCOMPtr<nsIObserverService> observers =
++          services::GetObserverService()) {
++    auto* self = static_cast<nsINetworkLinkService*>(this);
++    observers->NotifyObservers(self, NS_NETWORK_LINK_TOPIC, what);
++    observers->NotifyObservers(self, NS_NETWORK_ID_CHANGED_TOPIC, nullptr);
++  }
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetName(nsACString& aName) {
++  aName.AssignLiteral("nsNetworkLinkService");
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetIsLinkUp(bool* aIsUp) {
++  *aIsUp = !Connection().IsEmpty();
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetLinkStatusKnown(bool* aIsKnown) {
++  *aIsKnown = true;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetLinkType(uint32_t* aLinkType) {
++  *aLinkType = nsINetworkLinkService::LINK_TYPE_UNKNOWN;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetNetworkID(nsACString& aNetworkID) {
++  aNetworkID.Truncate();
++  nsCString connection = Connection();
++  if (connection.IsEmpty()) {
++    return NS_OK;
++  }
++  SHA1Sum sha1;
++  sha1.update(connection.get(), connection.Length());
++  SeedNetworkId(sha1);
++  uint8_t digest[SHA1Sum::kHashSize];
++  sha1.finish(digest);
++  return Base64Encode(
++      nsDependentCSubstring(reinterpret_cast<char*>(digest), sizeof(digest)),
++      aNetworkID);
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetDnsSuffixList(nsTArray<nsCString>& aDnsSuffixList) {
++  aDnsSuffixList.Clear();
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetResolvers(nsTArray<RefPtr<nsINetAddr>>& aResolvers) {
++  aResolvers.Clear();
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetNativeResolvers(nsTArray<net::NetAddr>& aResolvers) {
++  aResolvers.Clear();
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsNetworkLinkService::GetPlatformDNSIndications(uint32_t* aIndications) {
++  return NS_ERROR_NOT_IMPLEMENTED;
++}
++
++// static
++bool nsINetworkLinkService::HasNonLocalIPv6Address() { return false; }
+--- /dev/null
++++ b/netwerk/system/xevyron/nsNetworkLinkService.h
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef NSNETWORKLINKSERVICE_XEVYRON_H_
++#define NSNETWORKLINKSERVICE_XEVYRON_H_
++
++#include "nsCOMPtr.h"
++#include "nsINamed.h"
++#include "nsINetworkLinkService.h"
++#include "nsIObserver.h"
++#include "nsITimer.h"
++#include "nsString.h"
++
++// The system has one network card and sends no messages about it, so the
++// service looks at it every few seconds.
++class nsNetworkLinkService final : public nsINetworkLinkService,
++                                   public nsIObserver,
++                                   public nsITimerCallback,
++                                   public nsINamed {
++ public:
++  NS_DECL_THREADSAFE_ISUPPORTS
++  NS_DECL_NSINETWORKLINKSERVICE
++  NS_DECL_NSIOBSERVER
++  NS_DECL_NSITIMERCALLBACK
++  NS_DECL_NSINAMED
++
++  nsresult Init();
++
++ private:
++  ~nsNetworkLinkService() = default;
++
++  nsCOMPtr<nsITimer> mTimer;
++  // Name, address and mask of the card; empty without a connection. For the
++  // main thread only.
++  nsCString mSeen;
++};
++
++#endif  // NSNETWORKLINKSERVICE_XEVYRON_H_
+--- a/nsprpub/pr/include/md/_pth.h
++++ b/nsprpub/pr/include/md/_pth.h
+@@ -64,7 +64,7 @@
+     || defined(LINUX) || defined(__GNU__) || defined(__GLIBC__) \
+     || defined(FREEBSD) || defined(NETBSD) || defined(OPENBSD) \
+     || defined(NTO) || defined(DARWIN) \
+-    || defined(RISCOS)
++    || defined(RISCOS) || defined(XEVYRON)
+ #define _PT_PTHREAD_INVALIDATE_THR_HANDLE(t)  (t) = 0
+ #define _PT_PTHREAD_THR_HANDLE_IS_INVALID(t)  (t) == 0
+ #define _PT_PTHREAD_COPY_THR_HANDLE(st, dt)   (dt) = (st)
+@@ -90,7 +90,7 @@
+ #if (defined(AIX) && !defined(AIX4_3_PLUS)) \
+     || defined(LINUX) || defined(__GNU__)|| defined(__GLIBC__) \
+     || defined(FREEBSD) || defined(NETBSD) || defined(OPENBSD) \
+-    || defined(DARWIN)
++    || defined(DARWIN) || defined(XEVYRON)
+ #define PT_NO_SIGTIMEDWAIT
+ #endif
+ 
+@@ -128,7 +128,7 @@
+ #define PT_PRIO_MAX            31
+ #elif defined(NETBSD) \
+     || defined(DARWIN) \
+-    || defined(RISCOS) /* XXX */
++    || defined(RISCOS) || defined(XEVYRON) /* XXX */
+ #define PT_PRIO_MIN            0
+ #define PT_PRIO_MAX            126
+ #else
+@@ -147,7 +147,7 @@
+     || defined(LINUX) || defined(__GNU__) || defined(__GLIBC__) \
+     || defined(FREEBSD) || defined(NETBSD) || defined(OPENBSD) \
+     || defined(NTO) || defined(DARWIN) \
+-    || defined(RISCOS)
++    || defined(RISCOS) || defined(XEVYRON)
+ #define _PT_PTHREAD_YIELD()             sched_yield()
+ #else
+ #error "Need to define _PT_PTHREAD_YIELD for this platform"
+--- /dev/null
++++ b/nsprpub/pr/include/md/_xevyron.cfg
+@@ -0,0 +1,116 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef nspr_cpucfg___
++#define nspr_cpucfg___
++
++#ifndef XP_UNIX
++#define XP_UNIX
++#endif
++
++#ifndef XEVYRON
++#define XEVYRON
++#endif
++
++#define PR_AF_INET6 10  /* same as AF_INET6 */
++
++#ifndef HAVE_LONG_LONG
++#define HAVE_LONG_LONG
++#endif
++
++#define IS_LITTLE_ENDIAN 1
++#undef  IS_BIG_ENDIAN
++#define IS_64
++
++#define PR_BYTES_PER_BYTE   1
++#define PR_BYTES_PER_SHORT  2
++#define PR_BYTES_PER_INT    4
++#define PR_BYTES_PER_INT64  8
++#define PR_BYTES_PER_LONG   8
++#define PR_BYTES_PER_FLOAT  4
++#define PR_BYTES_PER_DOUBLE 8
++#define PR_BYTES_PER_WORD   8
++#define PR_BYTES_PER_DWORD  8
++
++#define PR_BITS_PER_BYTE    8
++#define PR_BITS_PER_SHORT   16
++#define PR_BITS_PER_INT     32
++#define PR_BITS_PER_INT64   64
++#define PR_BITS_PER_LONG    64
++#define PR_BITS_PER_FLOAT   32
++#define PR_BITS_PER_DOUBLE  64
++#define PR_BITS_PER_WORD    64
++
++#define PR_BITS_PER_BYTE_LOG2   3
++#define PR_BITS_PER_SHORT_LOG2  4
++#define PR_BITS_PER_INT_LOG2    5
++#define PR_BITS_PER_INT64_LOG2  6
++#define PR_BITS_PER_LONG_LOG2   6
++#define PR_BITS_PER_FLOAT_LOG2  5
++#define PR_BITS_PER_DOUBLE_LOG2 6
++#define PR_BITS_PER_WORD_LOG2   6
++
++#define PR_ALIGN_OF_SHORT   2
++#define PR_ALIGN_OF_INT     4
++#define PR_ALIGN_OF_LONG    8
++#define PR_ALIGN_OF_INT64   8
++#define PR_ALIGN_OF_FLOAT   4
++#define PR_ALIGN_OF_DOUBLE  8
++#define PR_ALIGN_OF_POINTER 8
++#define PR_ALIGN_OF_WORD    8
++
++#define PR_BYTES_PER_WORD_LOG2  3
++#define PR_BYTES_PER_DWORD_LOG2 3
++
++#define HAVE_ALIGNED_DOUBLES
++#define HAVE_ALIGNED_LONGLONGS
++
++#define PR_WORDS_PER_DWORD_LOG2 (PR_BYTES_PER_DWORD_LOG2-PR_BYTES_PER_WORD_LOG2)
++
++#ifndef NO_NSPR_10_SUPPORT
++
++#define BYTES_PER_BYTE		PR_BYTES_PER_BYTE
++#define BYTES_PER_SHORT 	PR_BYTES_PER_SHORT
++#define BYTES_PER_INT 		PR_BYTES_PER_INT
++#define BYTES_PER_INT64		PR_BYTES_PER_INT64
++#define BYTES_PER_LONG		PR_BYTES_PER_LONG
++#define BYTES_PER_FLOAT		PR_BYTES_PER_FLOAT
++#define BYTES_PER_DOUBLE	PR_BYTES_PER_DOUBLE
++#define BYTES_PER_WORD		PR_BYTES_PER_WORD
++#define BYTES_PER_DWORD		PR_BYTES_PER_DWORD
++
++#define BITS_PER_BYTE		PR_BITS_PER_BYTE
++#define BITS_PER_SHORT		PR_BITS_PER_SHORT
++#define BITS_PER_INT		PR_BITS_PER_INT
++#define BITS_PER_INT64		PR_BITS_PER_INT64
++#define BITS_PER_LONG		PR_BITS_PER_LONG
++#define BITS_PER_FLOAT		PR_BITS_PER_FLOAT
++#define BITS_PER_DOUBLE		PR_BITS_PER_DOUBLE
++#define BITS_PER_WORD		PR_BITS_PER_WORD
++
++#define BITS_PER_BYTE_LOG2	PR_BITS_PER_BYTE_LOG2
++#define BITS_PER_SHORT_LOG2	PR_BITS_PER_SHORT_LOG2
++#define BITS_PER_INT_LOG2	PR_BITS_PER_INT_LOG2
++#define BITS_PER_INT64_LOG2	PR_BITS_PER_INT64_LOG2
++#define BITS_PER_LONG_LOG2	PR_BITS_PER_LONG_LOG2
++#define BITS_PER_FLOAT_LOG2	PR_BITS_PER_FLOAT_LOG2
++#define BITS_PER_DOUBLE_LOG2 	PR_BITS_PER_DOUBLE_LOG2
++#define BITS_PER_WORD_LOG2	PR_BITS_PER_WORD_LOG2
++
++#define ALIGN_OF_SHORT		PR_ALIGN_OF_SHORT
++#define ALIGN_OF_INT		PR_ALIGN_OF_INT
++#define ALIGN_OF_LONG		PR_ALIGN_OF_LONG
++#define ALIGN_OF_INT64		PR_ALIGN_OF_INT64
++#define ALIGN_OF_FLOAT		PR_ALIGN_OF_FLOAT
++#define ALIGN_OF_DOUBLE		PR_ALIGN_OF_DOUBLE
++#define ALIGN_OF_POINTER	PR_ALIGN_OF_POINTER
++#define ALIGN_OF_WORD		PR_ALIGN_OF_WORD
++
++#define BYTES_PER_WORD_LOG2	PR_BYTES_PER_WORD_LOG2
++#define BYTES_PER_DWORD_LOG2	PR_BYTES_PER_DWORD_LOG2
++#define WORDS_PER_DWORD_LOG2	PR_WORDS_PER_DWORD_LOG2
++
++#endif /* NO_NSPR_10_SUPPORT */
++
++#endif /* nspr_cpucfg___ */
+--- /dev/null
++++ b/nsprpub/pr/include/md/_xevyron.h
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef nspr_xevyron_defs_h___
++#define nspr_xevyron_defs_h___
++
++#include <poll.h>
++#include <sys/select.h>
++
++#define PR_LINKER_ARCH "xevyron"
++#define _PR_SI_SYSNAME "XEVYRON"
++#define _PR_SI_ARCHITECTURE "x86-64"
++
++/*
++ * There are no shared libraries: HAVE_DLL is not defined, and only what a
++ * program registers with PR_LoadStaticLibrary() can be found. The suffix is
++ * for the names that PR_GetLibraryName() makes.
++ */
++#define PR_DLL_SUFFIX ".so"
++
++#undef HAVE_STACK_GROWING_UP
++#define _MD_DEFAULT_STACK_SIZE 65536L
++#define _MD_MINIMUM_STACK_SIZE 65536
++
++#define _PR_HAVE_LARGE_OFF_T
++#define _PR_STAT_HAS_ST_ATIM
++#define _PR_POLL_AVAILABLE
++#define _PR_USE_POLL
++#define _PR_HAVE_POSIX_SEMAPHORES
++#define PR_HAVE_POSIX_NAMED_SHARED_MEMORY
++#define _PR_HAVE_CLOCK_MONOTONIC
++
++/*
++ * The system speaks IPv4 only. Without _PR_INET6 NSPR lets a socket for IPv6
++ * reach IPv4 addresses that are written as IPv6 ones.
++ */
++#define _PR_HAVE_GETADDRINFO
++
++#ifndef _PR_PTHREADS
++#error "Xevyron OS needs _PR_PTHREADS"
++#endif
++
++extern void _MD_EarlyInit(void);
++
++#define _MD_EARLY_INIT _MD_EarlyInit
++#define _MD_FINAL_INIT _PR_UnixInit
++
++#endif /* nspr_xevyron_defs_h___ */
+--- a/nsprpub/pr/include/md/prosdep.h
++++ b/nsprpub/pr/include/md/prosdep.h
+@@ -57,6 +57,9 @@
+ #elif defined(RISCOS)
+ #include "md/_riscos.h"
+ 
++#elif defined(XEVYRON)
++#include "md/_xevyron.h"
++
+ #else
+ #error unknown Unix flavor
+ 
+--- a/nsprpub/pr/src/linking/prlink.c
++++ b/nsprpub/pr/src/linking/prlink.c
+@@ -562,6 +562,11 @@
+     lm->next = pr_loadmap;
+     pr_loadmap = lm;
+   }
++#  else
++  /* Only what has announced itself with PR_LoadStaticLibrary() can be found. */
++  oserr = ENOENT;
++  PR_DELETE(lm);
++  goto unlock;
+ #  endif /* HAVE_DLL */
+ #endif   /* XP_UNIX */
+ 
+--- a/nsprpub/pr/src/md/unix/uxproces.c
++++ b/nsprpub/pr/src/md/unix/uxproces.c
+@@ -10,6 +10,9 @@
+ #include <signal.h>
+ #include <sys/wait.h>
+ #include <string.h>
++#if defined(XEVYRON)
++#  include <spawn.h>
++#endif
+ #if defined(AIX)
+ #  include <dlfcn.h> /* For dlopen, dlsym, dlclose */
+ #endif
+@@ -125,6 +128,54 @@
+ #if !defined(_PR_NATIVE_THREADS)
+ static void pr_InstallSigchldHandler(void);
+ #endif
++
++#if defined(XEVYRON)
++/*
++ * There is no fork(). posix_spawn() starts the program with its descriptors
++ * and its folder; besides 0, 1 and 2 it gets those that PR_SetFDInheritable()
++ * and PR_ProcessAttrSetInheritableFD() have allowed.
++ */
++static void ClearNonblock(int osfd) {
++  int flags = fcntl(osfd, F_GETFL, 0);
++  if (flags != -1 && (flags & O_NONBLOCK)) {
++    fcntl(osfd, F_SETFL, flags & ~O_NONBLOCK);
++  }
++}
++
++static pid_t SpawnProcess(const char* path, char* const* argv,
++                          char* const* envp, const PRProcessAttr* attr) {
++  posix_spawn_file_actions_t actions;
++  PRFileDesc* const fds[3] = {attr ? attr->stdinFd : NULL,
++                              attr ? attr->stdoutFd : NULL,
++                              attr ? attr->stderrFd : NULL};
++  pid_t pid;
++  int rv, i;
++
++  posix_spawn_file_actions_init(&actions);
++  for (i = 0; i < 3; i++) {
++    /* directly, because one of the three may go where another one comes from */
++    if (fds[i]) {
++      actions.fd[i] = fds[i]->secret->md.osfd;
++      if (actions.fd[i] != i) {
++        ClearNonblock(actions.fd[i]);
++      }
++    }
++  }
++  rv = 0;
++  if (attr && attr->currentDirectory) {
++    rv = posix_spawn_file_actions_addchdir(&actions, attr->currentDirectory);
++  }
++  if (0 == rv) {
++    rv = posix_spawn(&pid, path, &actions, NULL, argv, envp ? envp : environ);
++  }
++  posix_spawn_file_actions_destroy(&actions);
++  if (rv) {
++    errno = rv;
++    return (pid_t)-1;
++  }
++  return pid;
++}
++#endif /* XEVYRON */
+ 
+ static PRProcess* ForkAndExec(const char* path, char* const* argv,
+                               char* const* envp, const PRProcessAttr* attr) {
+@@ -183,6 +234,8 @@
+ 
+ #ifdef AIX
+   process->md.pid = (*pr_wp.forkptr)();
++#elif defined(XEVYRON)
++  process->md.pid = SpawnProcess(path, argv, childEnvp, attr);
+ #elif defined(NTO)
+   /*
+    * fork() & exec() does not work in a multithreaded process.
+@@ -248,7 +301,7 @@
+                                * the parent process's standard I/O data structures.
+                                */
+ 
+-#if !defined(NTO)
++#if !defined(NTO) && !defined(XEVYRON)
+     if (attr) {
+       /* the osfd's to redirect stdin, stdout, and stderr to */
+       int in_osfd = -1, out_osfd = -1, err_osfd = -1;
+@@ -307,7 +360,7 @@
+     }
+     /* Whoops! It returned. That's a bad sign. */
+     _exit(1);
+-#endif /* !NTO */
++#endif /* !NTO && !XEVYRON */
+   }
+ 
+   if (newEnvp) {
+--- a/nsprpub/pr/src/md/unix/uxrng.c
++++ b/nsprpub/pr/src/md/unix/uxrng.c
+@@ -26,7 +26,7 @@
+ 
+ #elif (defined(LINUX) || defined(FREEBSD) || defined(__FreeBSD_kernel__) || \
+        defined(NETBSD) || defined(__NetBSD_kernel__) || defined(OPENBSD) || \
+-       defined(__GNU__))
++       defined(__GNU__) || defined(XEVYRON))
+ #  include <sys/types.h>
+ #  include <sys/stat.h>
+ #  include <fcntl.h>
+--- a/nsprpub/pr/src/md/unix/uxshm.c
++++ b/nsprpub/pr/src/md/unix/uxshm.c
+@@ -548,6 +548,12 @@
+   PRIntn written;
+   PRIntn prot = (PRIntn)fm->prot;
+ 
++#ifdef XEVYRON
++  /* The string is for another program, which needs the descriptor as well. */
++  if (PR_SetFDInheritable(fm->fd, PR_TRUE) == PR_FAILURE) {
++    return PR_FAILURE;
++  }
++#endif
+   written = PR_snprintf(buf, bufSize, "%ld:%d", fm->fd->secret->md.osfd, prot);
+ 
+   return ((written == -1) ? PR_FAILURE : PR_SUCCESS);
+--- /dev/null
++++ b/nsprpub/pr/src/md/unix/xevyron.c
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "primpl.h"
++
++void _MD_EarlyInit(void) {}
++
++PRWord* _MD_HomeGCRegisters(PRThread* t, int isCurrent, int* np) {
++  *np = 0;
++  return NULL;
++}
+--- a/nsprpub/pr/src/misc/pripc.c
++++ b/nsprpub/pr/src/misc/pripc.c
+@@ -14,7 +14,7 @@
+ 
+ /*
+  * A POSIX IPC name must begin with a '/'.
+- * A POSIX IPC name on Solaris cannot contain any '/' except
++ * A POSIX IPC name on Solaris and Xevyron OS cannot contain any '/' except
+  * the required leading '/'.
+  * A POSIX IPC name on HP-UX must be a valid pathname
+  * in the file system.
+@@ -27,7 +27,7 @@
+ 
+ static void _pr_ConvertSemName(char* result) {
+ #ifdef _PR_HAVE_POSIX_SEMAPHORES
+-#  if defined(SOLARIS)
++#  if defined(SOLARIS) || defined(XEVYRON)
+   char* p;
+ 
+   /* Convert '/' to '_' except for the leading '/' */
+@@ -49,7 +49,7 @@
+ 
+ static void _pr_ConvertShmName(char* result) {
+ #if defined(PR_HAVE_POSIX_NAMED_SHARED_MEMORY)
+-#  if defined(SOLARIS)
++#  if defined(SOLARIS) || defined(XEVYRON)
+   char* p;
+ 
+   /* Convert '/' to '_' except for the leading '/' */
+--- a/nsprpub/pr/src/misc/prnetdb.c
++++ b/nsprpub/pr/src/misc/prnetdb.c
+@@ -1808,7 +1808,7 @@
+ 
+ #if defined(_PR_HAVE_GETADDRINFO)
+ 
+-#  if defined(_PR_INET6)
++#  if defined(_PR_INET6) || defined(XEVYRON)
+ 
+ typedef struct addrinfo PRADDRINFO;
+ #    define GETADDRINFO getaddrinfo
+@@ -2312,7 +2312,8 @@
+ }
+ #endif /* _PR_HAVE_GETADDRINFO */
+ 
+-#if !defined(_PR_HAVE_GETADDRINFO) || defined(_PR_INET6_PROBE)
++#if !defined(_PR_HAVE_GETADDRINFO) || defined(_PR_INET6_PROBE) || \
++    defined(XEVYRON)
+ static PRStatus pr_NetAddrToStringFB(const PRNetAddr* addr, char* string,
+                                      PRUint32 size) {
+   if (PR_AF_INET6 == addr->raw.family) {
+@@ -2354,7 +2355,8 @@
+     _PR_ImplicitInitialization();
+   }
+ 
+-#if !defined(_PR_HAVE_GETADDRINFO)
++#if !defined(_PR_HAVE_GETADDRINFO) || defined(XEVYRON)
++  /* getnameinfo() of Xevyron OS knows no IPv6 */
+   return pr_NetAddrToStringFB(addr, string, size);
+ #else
+ #  if defined(_PR_INET6_PROBE)
+--- a/nsprpub/pr/src/misc/prsystem.c
++++ b/nsprpub/pr/src/misc/prsystem.c
+@@ -233,7 +233,7 @@
+ PR_IMPLEMENT(PRUint64) PR_GetPhysicalMemorySize(void) {
+   PRUint64 bytes = 0;
+ 
+-#if defined(LINUX) || defined(SOLARIS)
++#if defined(LINUX) || defined(SOLARIS) || defined(XEVYRON)
+ 
+   long pageSize = sysconf(_SC_PAGESIZE);
+   long pageCount = sysconf(_SC_PHYS_PAGES);
+--- a/nsprpub/pr/src/misc/prtime.c
++++ b/nsprpub/pr/src/misc/prtime.c
+@@ -1753,7 +1753,8 @@
+      */
+ 
+ #if (__GLIBC__ >= 2) || defined(NETBSD) || defined(OPENBSD) || \
+-    defined(FREEBSD) || defined(DARWIN) || defined(ANDROID)
++    defined(FREEBSD) || defined(DARWIN) || defined(ANDROID) ||        \
++    defined(XEVYRON)
+     a.tm_zone = NULL;
+     a.tm_gmtoff = time->tm_params.tp_gmt_offset + time->tm_params.tp_dst_offset;
+ #endif
+--- a/nsprpub/pr/src/pthreads/ptio.c
++++ b/nsprpub/pr/src/pthreads/ptio.c
+@@ -181,7 +181,7 @@
+       defined(HPUX10_30) || defined(HPUX11) || defined(LINUX) ||    \
+       defined(__GNU__) || defined(__GLIBC__) || defined(FREEBSD) || \
+       defined(NETBSD) || defined(OPENBSD) || defined(NTO) ||        \
+-      defined(DARWIN) || defined(RISCOS)
++      defined(DARWIN) || defined(RISCOS) || defined(XEVYRON)
+ #    define _PRSelectFdSetArg_t fd_set*
+ #  else
+ #    error "Cannot determine architecture"
+@@ -3104,7 +3104,8 @@
+ #  if defined(SOLARIS) || defined(LINUX) ||     \
+       defined(__GNU__) || defined(__GLIBC__) || defined(AIX) ||  \
+       defined(FREEBSD) || defined(NETBSD) || defined(OPENBSD) || \
+-      defined(NTO) || defined(DARWIN) || defined(RISCOS)
++      defined(NTO) || defined(DARWIN) || defined(RISCOS) ||      \
++      defined(XEVYRON)
+ #    define _PR_FCNTL_FLAGS O_NONBLOCK
+ #  else
+ #    error "Can't determine architecture"
+@@ -3148,6 +3149,10 @@
+     if (imported) {
+       fd->secret->inheritable = _PR_TRI_UNKNOWN;
+     } else {
++#  ifdef XEVYRON
++      /* Here a program is handed only what is marked for it. */
++      fd->secret->inheritable = _PR_TRI_FALSE;
++#  else
+       /* By default, a Unix fd is not closed on exec. */
+ #  ifdef DEBUG
+       PRIntn flags;
+@@ -3155,6 +3160,7 @@
+       PR_ASSERT(0 == flags);
+ #  endif
+       fd->secret->inheritable = _PR_TRI_TRUE;
++#  endif
+     }
+     switch (type) {
+       case PR_DESC_FILE:
+--- a/nsprpub/pr/src/pthreads/ptthread.c
++++ b/nsprpub/pr/src/pthreads/ptthread.c
+@@ -18,7 +18,9 @@
+ #  include <unistd.h>
+ #  include <string.h>
+ #  include <signal.h>
+-#  include <dlfcn.h>
++#  if !defined(XEVYRON)
++#    include <dlfcn.h>
++#  endif
+ 
+ #  if defined(OPENBSD) || defined(FREEBSD) || defined(DRAGONFLY)
+ #    include <pthread_np.h>
+@@ -1265,7 +1267,7 @@
+   pthread_cond_signal(&me->suspendResumeCV);
+   while (me->suspend & PT_THREAD_SUSPENDED) {
+ #    if !defined(FREEBSD) && !defined(NETBSD) && !defined(OPENBSD) && \
+-        !defined(DARWIN) && !defined(RISCOS)
++        !defined(DARWIN) && !defined(RISCOS) && !defined(XEVYRON)
+     PRIntn rv;
+     sigwait(&sigwait_set, &rv);
+ #    endif
+@@ -1394,6 +1396,15 @@
+   PRThread* thred = pt_book.first;
+   PRThread* me = PR_GetCurrentThread();
+   int rv;
++
++#  if defined(XEVYRON)
++  /*
++   * A thread cannot be interrupted by a signal from another one. To go on as
++   * if the others had stopped would be worse than to end.
++   */
++  fprintf(stderr, "PR_SuspendAll: not possible on this system\n");
++  abort();
++#  endif
+ 
+   rv = pthread_once(&pt_gc_support_control, init_pthread_gc_support);
+   PR_ASSERT(0 == rv);
+@@ -1509,6 +1520,12 @@
+   prctl(PR_SET_NAME, (unsigned long)(name));
+ #  elif defined(NETBSD)
+   result = pthread_setname_np(thread->id, "%s", (void*)name);
++#  elif defined(XEVYRON)
++  {
++    char shorter[16];
++    snprintf(shorter, sizeof(shorter), "%s", name);
++    result = pthread_setname_np(thread->id, shorter);
++  }
+ #  else /* not BSD */
+   /*
+    * On OSX, pthread_setname_np is only available in 10.6 or later, so test
+--- a/nsprpub/pr/tests/cltsrv.c
++++ b/nsprpub/pr/tests/cltsrv.c
+@@ -717,11 +717,11 @@
+   memset(&serverAddress, 0, sizeof(serverAddress));
+   if (PR_AF_INET6 != domain) {
+     TEST_LOG(cltsrv_log_file, TEST_LOG_ALWAYS,
+-             ("server binding to ip port %s\n", DEFAULT_PORT));
++             ("server binding to ip port %d\n", DEFAULT_PORT));
+     rv = PR_InitializeNetAddr(PR_IpAddrAny, DEFAULT_PORT, &serverAddress);
+   } else {
+     TEST_LOG(cltsrv_log_file, TEST_LOG_ALWAYS,
+-             ("server binding to ipv6 port %s\n", DEFAULT_PORT));
++             ("server binding to ipv6 port %d\n", DEFAULT_PORT));
+     rv = PR_SetNetAddr(PR_IpAddrAny, PR_AF_INET6, DEFAULT_PORT, &serverAddress);
+   }
+   rv = PR_Bind(server->listener, &serverAddress);
+@@ -1048,18 +1048,18 @@
+       if (serverIsLocal) {
+         if (PR_AF_INET6 != domain) {
+           TEST_LOG(cltsrv_log_file, TEST_LOG_ALWAYS,
+-                   ("loopback client ip port %s\n", DEFAULT_PORT));
++                   ("loopback client ip port %d\n", DEFAULT_PORT));
+           (void)PR_InitializeNetAddr(PR_IpAddrLoopback, DEFAULT_PORT,
+                                      &client[index].serverAddress);
+         } else {
+           TEST_LOG(cltsrv_log_file, TEST_LOG_ALWAYS,
+-                   ("loopback client ipv6 port %s\n", DEFAULT_PORT));
++                   ("loopback client ipv6 port %d\n", DEFAULT_PORT));
+           rv = PR_SetNetAddr(PR_IpAddrLoopback, PR_AF_INET6, DEFAULT_PORT,
+                              &client[index].serverAddress);
+         }
+       } else {
+         TEST_LOG(cltsrv_log_file, TEST_LOG_ALWAYS,
+-                 ("client enumerate port %s\n", DEFAULT_PORT));
++                 ("client enumerate port %d\n", DEFAULT_PORT));
+         (void)PR_EnumerateHostEnt(0, &host, DEFAULT_PORT,
+                                   &client[index].serverAddress);
+       }
+--- a/security/nss/cmd/certutil/certext.c
++++ b/security/nss/cmd/certutil/certext.c
+@@ -476,7 +476,7 @@
+ 
+ SEC_ASN1_MKSUB(SEC_ObjectIDTemplate)
+ 
+-const SEC_ASN1Template CERT_OidSeqTemplate[] = {
++static const SEC_ASN1Template CERT_OidSeqTemplate[] = {
+     { SEC_ASN1_SEQUENCE_OF | SEC_ASN1_XTRN, offsetof(CERTOidSequence, oids),
+       SEC_ASN1_SUB(SEC_ObjectIDTemplate) }
+ };
+--- a/security/nss/cmd/certutil/keystuff.c
++++ b/security/nss/cmd/certutil/keystuff.c
+@@ -31,6 +31,7 @@
+     rv = SECFailure; \
+     break;
+ 
++#ifndef XEVYRON /* it is linked statically and has the one of cryptohi */
+ const SEC_ASN1Template SECKEY_PQGParamsTemplate[] = {
+     { SEC_ASN1_SEQUENCE, 0, NULL, sizeof(SECKEYPQGParams) },
+     { SEC_ASN1_INTEGER, offsetof(SECKEYPQGParams, prime) },
+@@ -38,6 +39,7 @@
+     { SEC_ASN1_INTEGER, offsetof(SECKEYPQGParams, base) },
+     { 0 }
+ };
++#endif
+ 
+ /* returns 0 for success, -1 for failure (EOF encountered) */
+ static int
+--- a/security/nss/cmd/lib/basicutil.c
++++ b/security/nss/cmd/lib/basicutil.c
+@@ -333,7 +333,7 @@
+     }
+ }
+ 
+-const char *hex = "0123456789abcdef";
++static const char *hex = "0123456789abcdef";
+ 
+ const char printable[257] = {
+     "................"  /* 0x */
+--- a/security/nss/cmd/lib/basicutil.h
++++ b/security/nss/cmd/lib/basicutil.h
+@@ -133,7 +133,6 @@
+ 
+ #include "secerr.h"
+ 
+-extern const char *hex;
+ extern const char printable[];
+ 
+ #endif /* _BASIC_UTILS_H_ */
+--- a/security/nss/coreconf/config.gypi
++++ b/security/nss/coreconf/config.gypi
+@@ -396,6 +396,11 @@
+               'SDB_MEASURE_USE_TEMP_DIR', # use tmpdir for the access calls
+             ],
+           }],
++          [ 'OS=="xevyron"', {
++            'defines': [
++              'XEVYRON',
++            ],
++          }],
+           [ 'OS=="dragonfly" or OS=="freebsd"', {
+             'defines': [
+               'FREEBSD',
+--- a/security/nss/gtests/google_test/gtest/include/gtest/internal/gtest-port-arch.h
++++ b/security/nss/gtests/google_test/gtest/include/gtest/internal/gtest-port-arch.h
+@@ -99,6 +99,8 @@
+ # define GTEST_OS_NETBSD 1
+ #elif defined __OpenBSD__
+ # define GTEST_OS_OPENBSD 1
++#elif defined __xevyron__
++# define GTEST_OS_XEVYRON 1
+ #elif defined __QNX__
+ # define GTEST_OS_QNX 1
+ #elif defined(__HAIKU__)
+--- a/security/nss/gtests/google_test/gtest/include/gtest/internal/gtest-port.h
++++ b/security/nss/gtests/google_test/gtest/include/gtest/internal/gtest-port.h
+@@ -605,7 +605,7 @@
+ #if (GTEST_OS_LINUX || GTEST_OS_CYGWIN || GTEST_OS_SOLARIS ||             \
+      (GTEST_OS_MAC && !GTEST_OS_IOS) ||                                   \
+      (GTEST_OS_WINDOWS_DESKTOP && _MSC_VER) || GTEST_OS_WINDOWS_MINGW ||  \
+-     GTEST_OS_AIX || GTEST_OS_HPUX || GTEST_OS_OPENBSD || GTEST_OS_QNX || \
++     GTEST_OS_AIX || GTEST_OS_HPUX || GTEST_OS_OPENBSD || GTEST_OS_QNX || GTEST_OS_XEVYRON || \
+      GTEST_OS_FREEBSD || GTEST_OS_NETBSD || GTEST_OS_FUCHSIA ||           \
+      GTEST_OS_DRAGONFLY || GTEST_OS_GNU_KFREEBSD || GTEST_OS_HAIKU)
+ # define GTEST_HAS_DEATH_TEST 1
+--- a/security/nss/gtests/google_test/gtest/src/gtest-death-test.cc
++++ b/security/nss/gtests/google_test/gtest/src/gtest-death-test.cc
+@@ -61,7 +61,7 @@
+ #  include <sys/wait.h>
+ # endif  // GTEST_OS_WINDOWS
+ 
+-# if GTEST_OS_QNX
++# if GTEST_OS_QNX || GTEST_OS_XEVYRON
+ #  include <spawn.h>
+ # endif  // GTEST_OS_QNX
+ 
+@@ -1224,7 +1224,7 @@
+   int close_fd;       // File descriptor to close; the read end of a pipe
+ };
+ 
+-#  if GTEST_OS_QNX
++#  if GTEST_OS_QNX || GTEST_OS_XEVYRON
+ extern "C" char** environ;
+ #  else  // GTEST_OS_QNX
+ // The main function for a threadsafe-style death test child process.
+@@ -1306,7 +1306,7 @@
+   ExecDeathTestArgs args = { argv, close_fd };
+   pid_t child_pid = -1;
+ 
+-#  if GTEST_OS_QNX
++#  if GTEST_OS_QNX || GTEST_OS_XEVYRON
+   // Obtains the current directory and sets it to be closed in the child
+   // process.
+   const int cwd_fd = open(".", O_RDONLY);
+@@ -1329,9 +1329,15 @@
+   GTEST_DEATH_TEST_CHECK_SYSCALL_(fd_flags = fcntl(close_fd, F_GETFD));
+   GTEST_DEATH_TEST_CHECK_SYSCALL_(fcntl(close_fd, F_SETFD,
+                                         fd_flags | FD_CLOEXEC));
++#   if GTEST_OS_XEVYRON
++  // There is no fork().
++  GTEST_DEATH_TEST_CHECK_(posix_spawn(&child_pid, args.argv[0], nullptr,
++                                      nullptr, args.argv, environ) == 0);
++#   else
+   struct inheritance inherit = {0};
+   // spawn is a system call.
+   child_pid = spawn(args.argv[0], 0, nullptr, &inherit, args.argv, environ);
++#   endif
+   // Restores the current working directory.
+   GTEST_DEATH_TEST_CHECK_(fchdir(cwd_fd) != -1);
+   GTEST_DEATH_TEST_CHECK_SYSCALL_(close(cwd_fd));
+@@ -1496,6 +1502,10 @@
+ 
+ # else
+ 
++#  if GTEST_OS_XEVYRON
++  if (GTEST_FLAG(death_test_style) == "fast")  // that one needs fork()
++    GTEST_FLAG(death_test_style) = "threadsafe";
++#  endif
+   if (GTEST_FLAG(death_test_style) == "threadsafe") {
+     *test = new ExecDeathTest(statement, std::move(matcher), file, line);
+   } else if (GTEST_FLAG(death_test_style) == "fast") {
+--- a/security/nss/lib/freebl/freebl.gyp
++++ b/security/nss/lib/freebl/freebl.gyp
+@@ -623,7 +623,7 @@
+           'FREEBL_NO_DEPEND',
+         ],
+       }],
+-      [ 'OS=="linux" or OS=="android"', {
++      [ 'OS=="linux" or OS=="android" or OS=="xevyron"', {
+         'conditions': [
+           [ 'target_arch=="x64"', {
+             'defines': [
+--- a/security/nss/lib/freebl/freebl_base.gypi
++++ b/security/nss/lib/freebl/freebl_base.gypi
+@@ -72,7 +72,7 @@
+     'KYBER_K=3',
+   ],
+   'conditions': [
+-    [ 'OS=="linux" or OS=="android"', {
++    [ 'OS=="linux" or OS=="android" or OS=="xevyron"', {
+       'conditions': [
+         [ 'target_arch=="x64"', {
+           'sources': [
+--- a/security/nss/lib/freebl/unix_urandom.c
++++ b/security/nss/lib/freebl/unix_urandom.c
+@@ -33,7 +33,7 @@
+     size_t fileBytes = 0;
+     unsigned char *buffer = dest;
+ 
+-#if defined(__OpenBSD__) || (defined(__FreeBSD__) && __FreeBSD_version >= 1200000) || (defined(LINUX) && defined(__GLIBC__) && ((__GLIBC__ > 2) || ((__GLIBC__ == 2) && (__GLIBC_MINOR__ >= 25))))
++#if defined(__OpenBSD__) || defined(XEVYRON) || (defined(__FreeBSD__) && __FreeBSD_version >= 1200000) || (defined(LINUX) && defined(__GLIBC__) && ((__GLIBC__ > 2) || ((__GLIBC__ == 2) && (__GLIBC_MINOR__ >= 25))))
+     int result;
+ 
+     while (fileBytes < maxLen) {
+--- a/security/nss/lib/sqlite/sqlite.gyp
++++ b/security/nss/lib/sqlite/sqlite.gyp
+@@ -41,6 +41,13 @@
+         'defines': [
+           'SQLITE_THREADSAFE=1'
+         ],
++        'conditions': [
++          [ 'OS=="xevyron"', {
++            'defines': [
++              'SQLITE_OMIT_LOAD_EXTENSION',
++            ],
++          }],
++        ],
+         'cflags': [
+           '-w',
+         ],
+--- a/security/nss/nss-tool/db/dbtool.cc
++++ b/security/nss/nss-tool/db/dbtool.cc
+@@ -7,6 +7,7 @@
+ #include "nss_scoped_ptrs.h"
+ #include "util.h"
+ 
++#include <algorithm>
+ #include <iomanip>
+ #include <iostream>
+ #include <regex>
+--- a/third_party/abseil-cpp/absl/base/config.h
++++ b/third_party/abseil-cpp/absl/base/config.h
+@@ -377,7 +377,8 @@
+     defined(__asmjs__) || defined(__EMSCRIPTEN__) || defined(__Fuchsia__) || \
+     defined(__sun) || defined(__myriad2__) || defined(__HAIKU__) ||          \
+     defined(__OpenBSD__) || defined(__NetBSD__) || defined(__QNX__) ||       \
+-    defined(__VXWORKS__) || defined(__hexagon__) || defined(__XTENSA__)
++    defined(__VXWORKS__) || defined(__hexagon__) || defined(__XTENSA__) ||   \
++    defined(__xevyron__)
+ #define ABSL_HAVE_MMAP 1
+ #endif
+ 
+@@ -454,6 +455,8 @@
+ #elif defined(__Fuchsia__)
+ // Signals don't exist on fuchsia.
+ #elif defined(__native_client__)
++// There is no alarm() on Xevyron OS
++#elif defined(__xevyron__)
+ // Signals don't exist on hexagon/QuRT
+ #elif defined(__hexagon__)
+ #else
+--- a/third_party/abseil-cpp/absl/base/internal/sysinfo.cc
++++ b/third_party/abseil-cpp/absl/base/internal/sysinfo.cc
+@@ -391,6 +391,10 @@
+   return pid_t{GetCurrentThreadId()};
+ }
+ 
++#elif defined(__xevyron__)
++
++pid_t GetTID() { return gettid(); }
++
+ #elif defined(__linux__)
+ 
+ #ifndef SYS_gettid
+--- a/third_party/abseil-cpp/absl/debugging/internal/elf_mem_image.h
++++ b/third_party/abseil-cpp/absl/debugging/internal/elf_mem_image.h
+@@ -35,7 +35,8 @@
+ #if defined(__ELF__) && !defined(__OpenBSD__) && !defined(__QNX__) && \
+     !defined(__native_client__) && !defined(__asmjs__) &&             \
+     !defined(__wasm__) && !defined(__HAIKU__) && !defined(__sun) &&   \
+-    !defined(__VXWORKS__) && !defined(__hexagon__) && !defined(__XTENSA__)
++    !defined(__VXWORKS__) && !defined(__hexagon__) && !defined(__XTENSA__) &&  \
++    !defined(__xevyron__)
+ #define ABSL_HAVE_ELF_MEM_IMAGE 1
+ #endif
+ 
+--- a/third_party/rust/bindgen/ir/ty.rs
++++ b/third_party/rust/bindgen/ir/ty.rs
+@@ -232,7 +232,7 @@
+                     ctx.target_pointer_size(),
+                 )),
+                 TypeKind::ResolvedTypeRef(inner) => {
+-                    ctx.resolve_type(inner).layout(ctx)
++                    ctx.safe_resolve_type(inner)?.layout(ctx)
+                 }
+                 _ => None,
+             }
+--- a/third_party/rust/getrandom/Cargo.toml
++++ b/third_party/rust/getrandom/Cargo.toml
+@@ -117,7 +117,7 @@
+ version = "0.2.154"
+ default-features = false
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten", target_os = "xevyron"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+ 
+--- a/third_party/rust/getrandom/src/backends.rs
++++ b/third_party/rust/getrandom/src/backends.rs
+@@ -57,6 +57,7 @@
+         target_os = "openbsd",
+         target_os = "vita",
+         target_os = "emscripten",
++        target_os = "xevyron",
+     ))] {
+         mod getentropy;
+         pub use getentropy::*;
+--- a/third_party/rust/getrandom/src/util_libc.rs
++++ b/third_party/rust/getrandom/src/util_libc.rs
+@@ -2,7 +2,7 @@
+ use core::mem::MaybeUninit;
+ 
+ cfg_if! {
+-    if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin"))] {
++    if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin", target_os = "xevyron"))] {
+         use libc::__errno as errno_location;
+     } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
+         use libc::__errno_location as errno_location;
+--- a/third_party/rust/libc/build.rs
++++ b/third_party/rust/libc/build.rs
+@@ -38,7 +38,7 @@
+     (
+         "target_os",
+         &[
+-            "switch", "aix", "ohos", "hurd", "rtems", "visionos", "nuttx", "cygwin", "qurt",
++            "switch", "aix", "ohos", "hurd", "rtems", "visionos", "nuttx", "cygwin", "qurt", "xevyron",
+         ],
+     ),
+     (
+--- a/third_party/rust/libc/src/new/mod.rs
++++ b/third_party/rust/libc/src/new/mod.rs
+@@ -135,6 +135,9 @@
+     } else if #[cfg(target_os = "windows")] {
+         mod ucrt;
+         // pub(crate) use ucrt::*;
++    } else if #[cfg(target_os = "xevyron")] {
++        mod xevyron;
++        pub(crate) use xevyron::*;
+     } else if #[cfg(target_os = "xous")] {
+         mod xous;
+         // pub(crate) use xous::*;
+--- a/third_party/rust/libc/src/unix/mod.rs
++++ b/third_party/rust/libc/src/unix/mod.rs
+@@ -412,7 +412,8 @@
+     if #[cfg(any(
+         target_os = "l4re",
+         target_os = "espidf",
+-        target_os = "nuttx"
++        target_os = "nuttx",
++        target_os = "xevyron"
+     ))] {
+         // required libraries are linked externally for these platforms:
+         // * L4Re
+@@ -1573,14 +1574,19 @@
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "fstatvfs64")]
+     pub fn fstatvfs(fd: c_int, buf: *mut crate::statvfs) -> c_int;
+ 
++    #[cfg(not(target_os = "xevyron"))] // inline in signal.h
+     #[cfg_attr(target_os = "netbsd", link_name = "__sigemptyset14")]
+     pub fn sigemptyset(set: *mut sigset_t) -> c_int;
++    #[cfg(not(target_os = "xevyron"))] // inline in signal.h
+     #[cfg_attr(target_os = "netbsd", link_name = "__sigaddset14")]
+     pub fn sigaddset(set: *mut sigset_t, signum: c_int) -> c_int;
++    #[cfg(not(target_os = "xevyron"))] // inline in signal.h
+     #[cfg_attr(target_os = "netbsd", link_name = "__sigfillset14")]
+     pub fn sigfillset(set: *mut sigset_t) -> c_int;
++    #[cfg(not(target_os = "xevyron"))] // inline in signal.h
+     #[cfg_attr(target_os = "netbsd", link_name = "__sigdelset14")]
+     pub fn sigdelset(set: *mut sigset_t, signum: c_int) -> c_int;
++    #[cfg(not(target_os = "xevyron"))] // inline in signal.h
+     #[cfg_attr(target_os = "netbsd", link_name = "__sigismember14")]
+     pub fn sigismember(set: *const sigset_t, signum: c_int) -> c_int;
+ 
+@@ -2490,6 +2496,9 @@
+     } else if #[cfg(target_os = "nuttx")] {
+         mod nuttx;
+         pub use self::nuttx::*;
++    } else if #[cfg(target_os = "xevyron")] {
++        mod xevyron;
++        pub use self::xevyron::*;
+     } else {
+         // Unknown target_os
+     }
+--- a/third_party/rust/libloading/src/os/unix/consts.rs
++++ b/third_party/rust/libloading/src/os/unix/consts.rs
+@@ -88,6 +88,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "xevyron",
+         ))] {
+             pub(super) const RTLD_LAZY: c_int = 1;
+         } else {
+@@ -127,6 +128,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "xevyron",
+         ))] {
+             pub(super) const RTLD_NOW: c_int = 2;
+         } else if #[cfg(all(target_os = "android",target_pointer_width = "32"))] {
+@@ -179,6 +181,7 @@
+             target_os = "redox",
+             target_os = "nto",
+             target_os = "hurd",
++            target_os = "xevyron",
+         ))] {
+             pub(super) const RTLD_GLOBAL: c_int = 0x100;
+         } else {
+@@ -224,6 +227,7 @@
+             target_os = "fuchsia",
+             target_os = "redox",
+             target_os = "hurd",
++            target_os = "xevyron",
+         ))] {
+             pub(super) const RTLD_LOCAL: c_int = 0;
+         } else {
+--- a/third_party/rust/mtu/src/lib.rs
++++ b/third_party/rust/mtu/src/lib.rs
+@@ -75,7 +75,7 @@
+ #[cfg(target_os = "windows")]
+ mod windows;
+ 
+-#[cfg(not(target_os = "windows"))]
++#[cfg(not(any(target_os = "windows", target_os = "xevyron")))]
+ mod routesocket;
+ 
+ #[cfg(any(target_os = "macos", bsd))]
+@@ -114,7 +114,8 @@
+     target_os = "ios",
+     target_os = "tvos",
+     target_os = "visionos",
+-    target_os = "redox"
++    target_os = "redox",
++    target_os = "xevyron"
+ ))]
+ pub fn interface_and_mtu_impl(remote: IpAddr) -> Result<(String, usize)> {
+     return Err(default_err());
+--- a/third_party/rust/nss-rs/src/freebl/mod.rs
++++ b/third_party/rust/nss-rs/src/freebl/mod.rs
+@@ -11,7 +11,7 @@
+ // symbol references, because on some platforms (e.g. FreeBSD) freebl only
+ // exports FREEBL_GetVector.
+ 
+-#[cfg(feature = "gecko")]
++#[cfg(all(feature = "gecko", not(target_os = "xevyron")))]
+ use std::ffi::CStr;
+ use std::{
+     os::raw::{c_int, c_uchar, c_uint, c_ulong, c_void},
+@@ -160,7 +160,7 @@
+     chacha_xor: ChaCha20XorFn,
+ }
+ 
+-#[cfg(feature = "gecko")]
++#[cfg(all(feature = "gecko", not(target_os = "xevyron")))]
+ mod nspr_lib {
+     include!(concat!(env!("OUT_DIR"), "/nspr_lib.rs"));
+ }
+@@ -230,8 +230,17 @@
+     })
+ }
+ 
++// Xevyron has static programs only: the function is a part of the program.
++#[cfg(all(feature = "gecko", target_os = "xevyron"))]
++fn freebl_vector() -> Res<*const FREEBLVectorStr> {
++    unsafe extern "C" {
++        fn FREEBL_GetVector() -> *const FREEBLVectorStr;
++    }
++    Ok(unsafe { FREEBL_GetVector() })
++}
++
+ // Use NSPR (matching NSS's own loader.c) rather than a direct link.
+-#[cfg(feature = "gecko")]
++#[cfg(all(feature = "gecko", not(target_os = "xevyron")))]
+ fn freebl_vector() -> Res<*const FREEBLVectorStr> {
+     use nspr_lib::{PR_FindFunctionSymbol, PR_LoadLibrary, PR_UnloadLibrary};
+     type GetVectorFn = unsafe extern "C" fn() -> *const FREEBLVectorStr;
+--- a/third_party/rust/quinn-udp/src/lib.rs
++++ b/third_party/rust/quinn-udp/src/lib.rs
+@@ -50,10 +50,10 @@
+ #[cfg(apple_fast)]
+ mod apple_fast;
+ 
+-#[cfg(any(unix, windows))]
++#[cfg(any(all(unix, not(target_os = "xevyron")), windows))]
+ mod cmsg;
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "xevyron")))]
+ #[path = "unix.rs"]
+ mod imp;
+ 
+@@ -64,7 +64,7 @@
+ #[path = "windows.rs"]
+ mod imp;
+ 
+-#[cfg(target_os = "wasi")]
++#[cfg(any(target_os = "wasi", target_os = "xevyron"))]
+ #[path = "wasi.rs"]
+ mod imp;
+ 
+--- a/third_party/rust/rand/src/rngs/adapter/reseeding.rs
++++ b/third_party/rust/rand/src/rngs/adapter/reseeding.rs
+@@ -277,7 +277,7 @@
+ }
+ 
+ 
+-#[cfg(all(unix, not(target_os = "emscripten")))]
++#[cfg(all(unix, not(any(target_os = "emscripten", target_os = "xevyron"))))]
+ mod fork {
+     use core::sync::atomic::{AtomicUsize, Ordering};
+     use std::sync::Once;
+@@ -322,7 +322,7 @@
+     }
+ }
+ 
+-#[cfg(not(all(unix, not(target_os = "emscripten"))))]
++#[cfg(not(all(unix, not(any(target_os = "emscripten", target_os = "xevyron")))))]
+ mod fork {
+     pub fn get_fork_counter() -> usize {
+         0
+--- a/third_party/rust/socket2/src/lib.rs
++++ b/third_party/rust/socket2/src/lib.rs
+@@ -61,11 +61,11 @@
+ #![doc(test(attr(deny(warnings))))]
+ 
+ use std::fmt;
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use std::io::IoSlice;
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use std::marker::PhantomData;
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use std::mem;
+ use std::mem::MaybeUninit;
+ use std::net::SocketAddr;
+@@ -194,6 +194,7 @@
+     target_os = "illumos",
+     target_os = "netbsd",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "solaris",
+     target_os = "wasi",
+ )))]
+@@ -285,7 +286,7 @@
+     /// Type corresponding to `SOCK_RAW`.
+     #[cfg(all(
+         feature = "all",
+-        not(any(target_os = "redox", target_os = "espidf", target_os = "wasi"))
++        not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi"))
+     ))]
+     pub const RAW: Type = Type(sys::SOCK_RAW);
+ }
+@@ -371,11 +372,11 @@
+ /// Flags for incoming messages.
+ ///
+ /// Flags provide additional information about incoming messages.
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ #[derive(Copy, Clone, Eq, PartialEq)]
+ pub struct RecvFlags(c_int);
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl RecvFlags {
+     /// Check if the message contains a truncated datagram.
+     ///
+@@ -440,6 +441,7 @@
+     #[cfg(not(any(
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "nto",
+         target_os = "espidf",
+@@ -450,6 +452,7 @@
+     #[cfg(not(any(
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "nto",
+         target_os = "espidf",
+@@ -468,6 +471,7 @@
+             #[cfg(not(any(
+                 target_os = "openbsd",
+                 target_os = "redox",
++                target_os = "xevyron",
+                 target_os = "solaris",
+                 target_os = "nto",
+                 target_os = "espidf",
+@@ -478,6 +482,7 @@
+             #[cfg(not(any(
+                 target_os = "openbsd",
+                 target_os = "redox",
++                target_os = "xevyron",
+                 target_os = "solaris",
+                 target_os = "nto",
+                 target_os = "espidf",
+@@ -573,7 +578,7 @@
+ ///
+ /// This wraps `msghdr` on Unix and `WSAMSG` on Windows. Also see [`MsgHdrMut`]
+ /// for the variant used by `recvmsg(2)`.
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ #[repr(transparent)]
+ pub struct MsgHdr<'addr, 'bufs, 'control> {
+     inner: sys::msghdr,
+@@ -581,7 +586,7 @@
+     _lifetimes: PhantomData<(&'addr SockAddr, &'bufs IoSlice<'bufs>, &'control [u8])>,
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl<'addr, 'bufs, 'control> MsgHdr<'addr, 'bufs, 'control> {
+     /// Create a new `MsgHdr` with all empty/zero fields.
+     #[allow(clippy::new_without_default)]
+@@ -631,7 +636,7 @@
+     }
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl<'name, 'bufs, 'control> fmt::Debug for MsgHdr<'name, 'bufs, 'control> {
+     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+         "MsgHdr".fmt(fmt)
+@@ -642,7 +647,7 @@
+ ///
+ /// This wraps `msghdr` on Unix and `WSAMSG` on Windows. Also see [`MsgHdr`] for
+ /// the variant used by `sendmsg(2)`.
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ #[repr(transparent)]
+ pub struct MsgHdrMut<'addr, 'bufs, 'control> {
+     inner: sys::msghdr,
+@@ -654,7 +659,7 @@
+     )>,
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl<'addr, 'bufs, 'control> MsgHdrMut<'addr, 'bufs, 'control> {
+     /// Create a new `MsgHdrMut` with all empty/zero fields.
+     #[allow(clippy::new_without_default)]
+@@ -709,7 +714,7 @@
+     }
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl<'name, 'bufs, 'control> fmt::Debug for MsgHdrMut<'name, 'bufs, 'control> {
+     fn fmt(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+         "MsgHdrMut".fmt(fmt)
+--- a/third_party/rust/socket2/src/socket.rs
++++ b/third_party/rust/socket2/src/socket.rs
+@@ -8,7 +8,7 @@
+ 
+ use std::fmt;
+ use std::io::{self, Read, Write};
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use std::io::{IoSlice, IoSliceMut};
+ use std::mem::MaybeUninit;
+ #[cfg(not(target_os = "nto"))]
+@@ -21,10 +21,10 @@
+ use std::time::Duration;
+ 
+ use crate::sys::{self, c_int, getsockopt, setsockopt, Bool};
+-#[cfg(all(unix, not(target_os = "redox")))]
++#[cfg(all(unix, not(any(target_os = "redox", target_os = "xevyron"))))]
+ use crate::MsgHdrMut;
+ use crate::{Domain, Protocol, SockAddr, TcpKeepalive, Type};
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use crate::{MaybeUninitSlice, MsgHdr, RecvFlags};
+ 
+ /// Owned wrapper around a system socket.
+@@ -470,7 +470,7 @@
+     /// Note that the [`io::Read::read_vectored`] implementation calls this
+     /// function with `buf`s of type `&mut [IoSliceMut]`, allowing initialised
+     /// buffers to be used without using `unsafe`.
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn recv_vectored(
+         &self,
+         bufs: &mut [MaybeUninitSlice<'_>],
+@@ -489,7 +489,7 @@
+     /// as [`recv_vectored`].
+     ///
+     /// [`recv_vectored`]: Socket::recv_vectored
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn recv_vectored_with_flags(
+         &self,
+         bufs: &mut [MaybeUninitSlice<'_>],
+@@ -554,7 +554,7 @@
+     /// as [`recv_vectored`].
+     ///
+     /// [`recv_vectored`]: Socket::recv_vectored
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn recv_from_vectored(
+         &self,
+         bufs: &mut [MaybeUninitSlice<'_>],
+@@ -573,7 +573,7 @@
+     /// as [`recv_vectored`].
+     ///
+     /// [`recv_vectored`]: Socket::recv_vectored
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn recv_from_vectored_with_flags(
+         &self,
+         bufs: &mut [MaybeUninitSlice<'_>],
+@@ -632,7 +632,7 @@
+     /// <https://github.com/microsoft/Windows-classic-samples/blob/7cbd99ac1d2b4a0beffbaba29ea63d024ceff700/Samples/Win7Samples/netds/winsock/recvmsg/rmmc.cpp>
+     /// for an example (in C++).
+     #[doc = man_links!(recvmsg(2))]
+-    #[cfg(all(unix, not(target_os = "redox")))]
++    #[cfg(all(unix, not(any(target_os = "redox", target_os = "xevyron"))))]
+     pub fn recvmsg(&self, msg: &mut MsgHdrMut<'_, '_, '_>, flags: sys::c_int) -> io::Result<usize> {
+         sys::recvmsg(self.as_raw(), msg, flags)
+     }
+@@ -657,7 +657,7 @@
+     }
+ 
+     /// Send data to the connected peer. Returns the amount of bytes written.
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn send_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+         self.send_vectored_with_flags(bufs, 0)
+     }
+@@ -667,7 +667,7 @@
+     #[doc = man_links!(sendmsg(2))]
+     ///
+     /// [`send_vectored`]: Socket::send_vectored
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn send_vectored_with_flags(
+         &self,
+         bufs: &[IoSlice<'_>],
+@@ -714,7 +714,7 @@
+     /// Send data to a peer listening on `addr`. Returns the amount of bytes
+     /// written.
+     #[doc = man_links!(sendmsg(2))]
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn send_to_vectored(&self, bufs: &[IoSlice<'_>], addr: &SockAddr) -> io::Result<usize> {
+         self.send_to_vectored_with_flags(bufs, addr, 0)
+     }
+@@ -723,7 +723,7 @@
+     /// arbitrary flags to the underlying `sendmsg`/`WSASendTo` call.
+     ///
+     /// [`send_to_vectored`]: Socket::send_to_vectored
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn send_to_vectored_with_flags(
+         &self,
+         bufs: &[IoSlice<'_>],
+@@ -735,7 +735,7 @@
+ 
+     /// Send a message on a socket using a message structure.
+     #[doc = man_links!(sendmsg(2))]
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn sendmsg(&self, msg: &MsgHdr<'_, '_, '_>, flags: sys::c_int) -> io::Result<usize> {
+         sys::sendmsg(self.as_raw(), msg, flags)
+     }
+@@ -853,6 +853,7 @@
+     target_os = "illumos",
+     target_os = "netbsd",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "solaris",
+     target_os = "wasi",
+ )))]
+@@ -972,7 +973,7 @@
+     /// For more information about this option, see [`set_out_of_band_inline`].
+     ///
+     /// [`set_out_of_band_inline`]: Socket::set_out_of_band_inline
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn out_of_band_inline(&self) -> io::Result<bool> {
+         unsafe {
+             getsockopt::<c_int>(self.as_raw(), sys::SOL_SOCKET, sys::SO_OOBINLINE)
+@@ -986,7 +987,7 @@
+     /// receive data stream. Otherwise, out-of-band data is passed only when the
+     /// `MSG_OOB` flag is set during receiving. As per RFC6093, TCP sockets
+     /// using the Urgent mechanism are encouraged to set this flag.
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     pub fn set_out_of_band_inline(&self, oob_inline: bool) -> io::Result<()> {
+         unsafe {
+             setsockopt(
+@@ -1211,7 +1212,7 @@
+     /// [`set_header_included_v4`]: Socket::set_header_included_v4
+     #[cfg(all(
+         feature = "all",
+-        not(any(target_os = "redox", target_os = "espidf", target_os = "wasi"))
++        not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi"))
+     ))]
+     pub fn header_included_v4(&self) -> io::Result<bool> {
+         unsafe {
+@@ -1237,7 +1238,7 @@
+     )]
+     #[cfg(all(
+         feature = "all",
+-        not(any(target_os = "redox", target_os = "espidf", target_os = "wasi"))
++        not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi"))
+     ))]
+     pub fn set_header_included_v4(&self, included: bool) -> io::Result<()> {
+         unsafe {
+@@ -1338,6 +1339,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "nto",
+         target_os = "espidf",
+@@ -1373,6 +1375,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "nto",
+         target_os = "espidf",
+@@ -1410,6 +1413,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "fuchsia",
+         target_os = "nto",
+         target_os = "espidf",
+@@ -1449,6 +1453,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "fuchsia",
+         target_os = "nto",
+         target_os = "espidf",
+@@ -1625,6 +1630,7 @@
+     #[cfg(not(any(
+         target_os = "fuchsia",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "illumos",
+         target_os = "haiku",
+@@ -1645,6 +1651,7 @@
+     #[cfg(not(any(
+         target_os = "fuchsia",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "illumos",
+         target_os = "haiku",
+@@ -1670,6 +1677,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "haiku",
+         target_os = "nto",
+@@ -1703,6 +1711,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "haiku",
+         target_os = "nto",
+@@ -1748,6 +1757,7 @@
+         feature = "all",
+         not(any(
+             target_os = "redox",
++            target_os = "xevyron",
+             target_os = "espidf",
+             target_os = "openbsd",
+             target_os = "freebsd",
+@@ -1779,6 +1789,7 @@
+         feature = "all",
+         not(any(
+             target_os = "redox",
++            target_os = "xevyron",
+             target_os = "espidf",
+             target_os = "openbsd",
+             target_os = "freebsd",
+@@ -2078,6 +2089,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "haiku",
+         target_os = "hurd",
+@@ -2104,6 +2116,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "haiku",
+         target_os = "hurd",
+@@ -2137,6 +2150,7 @@
+             target_os = "netbsd",
+             target_os = "openbsd",
+             target_os = "redox",
++            target_os = "xevyron",
+             target_os = "solaris",
+             target_os = "haiku",
+             target_os = "hurd",
+@@ -2167,6 +2181,7 @@
+             target_os = "netbsd",
+             target_os = "openbsd",
+             target_os = "redox",
++            target_os = "xevyron",
+             target_os = "solaris",
+             target_os = "haiku",
+             target_os = "hurd",
+@@ -2373,7 +2388,7 @@
+         self.recv(buf)
+     }
+ 
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+         // Safety: both `IoSliceMut` and `MaybeUninitSlice` promise to have the
+         // same layout, that of `iovec`/`WSABUF`. Furthermore, `recv_vectored`
+@@ -2391,7 +2406,7 @@
+         self.recv(buf)
+     }
+ 
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     fn read_vectored(&mut self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
+         // Safety: see other `Read::read` impl.
+         let bufs = unsafe { &mut *(bufs as *mut [IoSliceMut<'_>] as *mut [MaybeUninitSlice<'_>]) };
+@@ -2404,7 +2419,7 @@
+         self.send(buf)
+     }
+ 
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+         self.send_vectored(bufs)
+     }
+@@ -2419,7 +2434,7 @@
+         self.send(buf)
+     }
+ 
+-    #[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+     fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+         self.send_vectored(bufs)
+     }
+--- a/third_party/rust/socket2/src/sys/unix.rs
++++ b/third_party/rust/socket2/src/sys/unix.rs
+@@ -9,7 +9,7 @@
+ use std::cmp::min;
+ #[cfg(not(target_os = "wasi"))]
+ use std::ffi::OsStr;
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use std::io::IoSlice;
+ use std::marker::PhantomData;
+ use std::mem::{self, size_of, MaybeUninit};
+@@ -70,7 +70,7 @@
+ #[cfg(not(target_os = "wasi"))]
+ use crate::SockAddrStorage;
+ use crate::{Domain, Protocol, SockAddr, TcpKeepalive, Type};
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ use crate::{MsgHdr, MsgHdrMut, RecvFlags};
+ 
+ pub(crate) use std::ffi::c_int;
+@@ -84,7 +84,7 @@
+ pub(crate) use libc::SOCK_DCCP;
+ #[cfg(all(
+     feature = "all",
+-    not(any(target_os = "redox", target_os = "espidf", target_os = "wasi"))
++    not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi"))
+ ))]
+ pub(crate) use libc::SOCK_RAW;
+ #[cfg(all(feature = "all", not(any(target_os = "espidf", target_os = "wasi"))))]
+@@ -117,9 +117,9 @@
+     sa_family_t, sockaddr, sockaddr_in, sockaddr_in6, sockaddr_storage, socklen_t,
+ };
+ // Used in `RecvFlags`.
+-#[cfg(not(any(target_os = "redox", target_os = "espidf", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi")))]
+ pub(crate) use libc::MSG_TRUNC;
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) use libc::SO_OOBINLINE;
+ // Used in `Socket`.
+ #[cfg(not(target_os = "nto"))]
+@@ -136,6 +136,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "haiku",
+         target_os = "espidf",
+@@ -153,6 +154,7 @@
+     target_os = "netbsd",
+     target_os = "openbsd",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "solaris",
+     target_os = "haiku",
+     target_os = "espidf",
+@@ -162,7 +164,7 @@
+ pub(crate) use libc::IPV6_RECVTCLASS;
+ #[cfg(all(
+     feature = "all",
+-    not(any(target_os = "redox", target_os = "espidf", target_os = "wasi"))
++    not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi"))
+ ))]
+ pub(crate) use libc::IP_HDRINCL;
+ #[cfg(not(any(
+@@ -173,6 +175,7 @@
+     target_os = "netbsd",
+     target_os = "openbsd",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "solaris",
+     target_os = "haiku",
+     target_os = "hurd",
+@@ -186,6 +189,7 @@
+ #[cfg(not(any(
+     target_os = "fuchsia",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "solaris",
+     target_os = "haiku",
+     target_os = "illumos",
+@@ -228,6 +232,7 @@
+     target_os = "netbsd",
+     target_os = "openbsd",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "fuchsia",
+     target_os = "nto",
+     target_os = "espidf",
+@@ -273,7 +278,9 @@
+     IPV6_JOIN_GROUP as IPV6_ADD_MEMBERSHIP, IPV6_LEAVE_GROUP as IPV6_DROP_MEMBERSHIP,
+ };
+ #[cfg(not(target_os = "wasi"))]
+-pub(crate) use libc::{IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF, IP_MULTICAST_IF, MSG_OOB};
++pub(crate) use libc::{IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF, IP_MULTICAST_IF};
++#[cfg(not(any(target_os = "wasi", target_os = "xevyron")))]
++pub(crate) use libc::MSG_OOB;
+ #[cfg(all(
+     feature = "all",
+     any(
+@@ -317,8 +324,14 @@
+     target_os = "tvos",
+     target_os = "watchos",
+     target_os = "vita",
++    target_os = "xevyron",
+ )))]
+ use libc::TCP_KEEPIDLE as KEEPALIVE_TIME;
++// Not in the system: it answers that it does not know this option.
++#[cfg(target_os = "xevyron")]
++const KEEPALIVE_TIME: c_int = 4;
++#[cfg(target_os = "xevyron")]
++pub(crate) const MSG_OOB: c_int = 1;
+ 
+ /// Helper macro to execute a system call that returns an `io::Result`.
+ macro_rules! syscall {
+@@ -472,6 +485,7 @@
+             target_os = "netbsd",
+             target_os = "openbsd",
+             target_os = "redox",
++            target_os = "xevyron",
+             target_os = "solaris",
+             target_os = "cygwin",
+         )
+@@ -491,6 +505,7 @@
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "solaris",
+         target_os = "cygwin",
+     ))]
+@@ -505,10 +520,11 @@
+     libc::SOCK_DGRAM,
+     #[cfg(all(feature = "all", target_os = "linux"))]
+     libc::SOCK_DCCP,
+-    #[cfg(not(any(target_os = "redox", target_os = "espidf", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "espidf", target_os = "wasi")))]
+     libc::SOCK_RAW,
+     #[cfg(not(any(
+         target_os = "redox",
++        target_os = "xevyron",
+         target_os = "haiku",
+         target_os = "espidf",
+         target_os = "wasi"
+@@ -569,7 +585,7 @@
+ );
+ 
+ /// Unix-only API.
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl RecvFlags {
+     /// Check if the message terminates a record.
+     ///
+@@ -622,7 +638,7 @@
+     }
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ impl std::fmt::Debug for RecvFlags {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         let mut s = f.debug_struct("RecvFlags");
+@@ -727,39 +743,39 @@
+ }
+ 
+ // Used in `MsgHdr`.
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) use libc::msghdr;
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn set_msghdr_name(msg: &mut msghdr, name: &SockAddr) {
+     msg.msg_name = name.as_ptr() as *mut _;
+     msg.msg_namelen = name.len();
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ #[allow(clippy::unnecessary_cast)] // IovLen type can be `usize`.
+ pub(crate) fn set_msghdr_iov(msg: &mut msghdr, ptr: *mut libc::iovec, len: usize) {
+     msg.msg_iov = ptr;
+     msg.msg_iovlen = min(len, IovLen::MAX as usize) as IovLen;
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn set_msghdr_control(msg: &mut msghdr, ptr: *mut libc::c_void, len: usize) {
+     msg.msg_control = ptr;
+     msg.msg_controllen = len as _;
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn set_msghdr_flags(msg: &mut msghdr, flags: c_int) {
+     msg.msg_flags = flags;
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn msghdr_flags(msg: &msghdr) -> RecvFlags {
+     RecvFlags(msg.msg_flags)
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn msghdr_control_len(msg: &msghdr) -> usize {
+     msg.msg_controllen as _
+ }
+@@ -1086,7 +1102,7 @@
+     Ok(sender)
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn recv_vectored(
+     fd: RawSocket,
+     bufs: &mut [crate::MaybeUninitSlice<'_>],
+@@ -1097,7 +1113,7 @@
+     Ok((n, msg.flags()))
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn recv_from_vectored(
+     fd: RawSocket,
+     bufs: &mut [crate::MaybeUninitSlice<'_>],
+@@ -1119,7 +1135,7 @@
+     Ok((n, msg.flags(), addr))
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn recvmsg(
+     fd: RawSocket,
+     msg: &mut MsgHdrMut<'_, '_, '_>,
+@@ -1138,7 +1154,7 @@
+     .map(|n| n as usize)
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn send_vectored(
+     fd: RawSocket,
+     bufs: &[IoSlice<'_>],
+@@ -1165,7 +1181,7 @@
+     .map(|n| n as usize)
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn send_to_vectored(
+     fd: RawSocket,
+     bufs: &[IoSlice<'_>],
+@@ -1176,7 +1192,7 @@
+     sendmsg(fd, &msg, flags)
+ }
+ 
+-#[cfg(not(any(target_os = "redox", target_os = "wasi")))]
++#[cfg(not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi")))]
+ pub(crate) fn sendmsg(fd: RawSocket, msg: &MsgHdr<'_, '_, '_>, flags: c_int) -> io::Result<usize> {
+     syscall!(sendmsg(fd, &msg.inner, flags)).map(|n| n as usize)
+ }
+@@ -1392,6 +1408,7 @@
+     target_os = "netbsd",
+     target_os = "openbsd",
+     target_os = "redox",
++    target_os = "xevyron",
+     target_os = "solaris",
+     target_os = "nto",
+     target_os = "espidf",
+@@ -1610,7 +1627,7 @@
+     /// For more information about this option, see [`set_tcp_mss`].
+     ///
+     /// [`set_tcp_mss`]: crate::Socket::set_tcp_mss
+-    #[cfg(all(feature = "all", not(any(target_os = "redox", target_os = "wasi"))))]
++    #[cfg(all(feature = "all", not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi"))))]
+     pub fn tcp_mss(&self) -> io::Result<u32> {
+         unsafe {
+             getsockopt::<c_int>(self.as_raw(), libc::IPPROTO_TCP, libc::TCP_MAXSEG)
+@@ -1622,7 +1639,7 @@
+     ///
+     /// The `TCP_MAXSEG` option denotes the TCP Maximum Segment Size and is only
+     /// available on TCP sockets.
+-    #[cfg(all(feature = "all", not(any(target_os = "redox", target_os = "wasi"))))]
++    #[cfg(all(feature = "all", not(any(target_os = "redox", target_os = "xevyron", target_os = "wasi"))))]
+     pub fn set_tcp_mss(&self, mss: u32) -> io::Result<()> {
+         unsafe {
+             setsockopt(
+--- a/third_party/rust/tempfile/Cargo.toml
++++ b/third_party/rust/tempfile/Cargo.toml
+@@ -88,7 +88,7 @@
+ [dev-dependencies.doc-comment]
+ version = "0.3"
+ 
+-[target.'cfg(any(unix, target_os = "wasi"))'.dependencies.rustix]
++[target.'cfg(all(any(unix, target_os = "wasi"), not(target_os = "xevyron")))'.dependencies.rustix]
+ version = "1.1.4"
+ features = ["fs"]
+ 
+--- a/third_party/rust/tempfile/src/file/imp/unix.rs
++++ b/third_party/rust/tempfile/src/file/imp/unix.rs
+@@ -5,10 +5,13 @@
+ use crate::util;
+ use std::path::Path;
+ 
++#[cfg(not(target_os = "xevyron"))]
+ use {
+     rustix::fs::{rename, unlink},
+     std::fs::hard_link,
+ };
++#[cfg(target_os = "xevyron")]
++use std::fs::rename;
+ 
+ pub fn create_named(
+     path: &Path,
+@@ -80,9 +83,19 @@
+ 
+ pub fn reopen(file: &File, path: &Path) -> io::Result<File> {
+     let new_file = OpenOptions::new().read(true).write(true).open(path)?;
+-    let old_meta = rustix::fs::fstat(file)?;
+-    let new_meta = rustix::fs::fstat(&new_file)?;
+-    if old_meta.st_dev != new_meta.st_dev || old_meta.st_ino != new_meta.st_ino {
++    #[cfg(not(target_os = "xevyron"))]
++    let same = {
++        let old_meta = rustix::fs::fstat(file)?;
++        let new_meta = rustix::fs::fstat(&new_file)?;
++        old_meta.st_dev == new_meta.st_dev && old_meta.st_ino == new_meta.st_ino
++    };
++    #[cfg(target_os = "xevyron")]
++    let same = {
++        use std::os::unix::fs::MetadataExt;
++        let (old_meta, new_meta) = (file.metadata()?, new_file.metadata()?);
++        old_meta.dev() == new_meta.dev() && old_meta.ino() == new_meta.ino()
++    };
++    if !same {
+         return Err(io::Error::new(
+             io::ErrorKind::NotFound,
+             "original tempfile has been replaced",
+@@ -126,10 +139,23 @@
+         // Otherwise use `hard_link` to create the new filesystem name, which
+         // will fail if the name already exists, and then `unlink` to remove
+         // the old name.
+-        hard_link(old_path, new_path)?;
++        #[cfg(not(target_os = "xevyron"))]
++        {
++            hard_link(old_path, new_path)?;
+ 
+-        // Ignore unlink errors. Can we do better?
+-        let _ = unlink(old_path);
++            // Ignore unlink errors. Can we do better?
++            let _ = unlink(old_path);
++        }
++        // There are no links: an empty file takes the name first, which fails if
++        // there is one already, and is replaced then.
++        #[cfg(target_os = "xevyron")]
++        {
++            OpenOptions::new().write(true).create_new(true).open(new_path)?;
++            if let Err(e) = rename(old_path, new_path) {
++                let _ = fs::remove_file(new_path);
++                return Err(e);
++            }
++        }
+     }
+     Ok(())
+ }
+--- a/toolkit/components/jsoncpp/src/lib_json/moz.build
++++ b/toolkit/components/jsoncpp/src/lib_json/moz.build
+@@ -14,6 +14,9 @@
+ 
+ # Required because JsonCpp is linked outside libxul.
+ DisableStlWrapping()
++
++if CONFIG['TARGET_KERNEL'] == 'Xevyron':
++    DEFINES['JSON_USE_EXCEPTION'] = 0
+ 
+ Library('jsoncpp')
+ 
+--- /dev/null
++++ b/toolkit/components/processtools/ProcInfo_xevyron.cpp
+@@ -0,0 +1,80 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "mozilla/ProcInfo.h"
++
++#include <sys/resource.h>
++
++namespace mozilla {
++
++// The system counts per process, not per thread, so ProcInfo::threads stays
++// empty.
++static uint64_t CpuTimeNs(const rusage& aUsage) {
++  return uint64_t(aUsage.ru_utime.tv_sec) * 1'000'000'000u +
++         uint64_t(aUsage.ru_utime.tv_usec) * 1'000u;
++}
++
++int GetCycleTimeFrequencyMHz() { return 0; }
++
++nsresult GetCpuTimeSinceProcessStartInMs(uint64_t* aResult) {
++  rusage usage;
++  if (getrusage(RUSAGE_SELF, &usage) != 0) {
++    return NS_ERROR_FAILURE;
++  }
++  *aResult = CpuTimeNs(usage) / 1'000'000u;
++  return NS_OK;
++}
++
++nsresult GetCurrentProcessMemoryUsage(uint64_t* aResult) {
++  rusage usage;
++  if (getrusage(RUSAGE_SELF, &usage) != 0) {
++    return NS_ERROR_FAILURE;
++  }
++  // On this system the memory it has now, not the most it ever had.
++  *aResult = uint64_t(usage.ru_maxrss) * 1024u;
++  return NS_OK;
++}
++
++nsresult GetGpuTimeSinceProcessStartInMs(uint64_t* aResult) {
++  return NS_ERROR_NOT_IMPLEMENTED;
++}
++
++ProcInfoPromise::ResolveOrRejectValue GetProcInfoSync(
++    nsTArray<ProcInfoRequest>&& aRequests) {
++  ProcInfoPromise::ResolveOrRejectValue result;
++
++  HashMap<base::ProcessId, ProcInfo> gathered;
++  if (!gathered.reserve(aRequests.Length())) {
++    result.SetReject(NS_ERROR_OUT_OF_MEMORY);
++    return result;
++  }
++  for (const auto& request : aRequests) {
++    rusage usage;
++    if (getprusage(request.pid, &usage) != 0) {
++      // The process may have ended by now. Skip it.
++      continue;
++    }
++
++    ProcInfo info;
++    info.pid = request.pid;
++    info.childId = request.childId;
++    info.type = request.processType;
++    info.origin = request.origin;
++    info.windows = std::move(request.windowInfo);
++    info.utilityActors = std::move(request.utilityInfo);
++    info.cpuTime = CpuTimeNs(usage);
++    info.memory = uint64_t(usage.ru_maxrss) * 1024u;
++
++    if (!gathered.put(request.pid, std::move(info))) {
++      result.SetReject(NS_ERROR_OUT_OF_MEMORY);
++      return result;
++    }
++  }
++
++  // ... and we're done!
++  result.SetResolve(std::move(gathered));
++  return result;
++}
++
++}  // namespace mozilla
+--- a/toolkit/components/processtools/moz.build
++++ b/toolkit/components/processtools/moz.build
+@@ -52,6 +52,8 @@
+         "CpuInfo_win.cpp",
+         "ProcInfo_win.cpp",
+     ]
++elif toolkit == "xevyron":
++    UNIFIED_SOURCES += ["ProcInfo_xevyron.cpp"]
+ elif toolkit in ("cocoa", "uikit"):
+     UNIFIED_SOURCES += ["ProcInfo.mm"]
+ 
+--- a/toolkit/library/gen_buildid.py
++++ b/toolkit/library/gen_buildid.py
+@@ -48,6 +48,7 @@
+     if buildconfig.substs.get("TARGET_KERNEL") not in (
+         "Darwin",
+         "WINNT",
++        "Xevyron",  # its programs carry no notes
+     ):
+         elf_note = """
+ #include <elf.h>
+--- a/toolkit/modules/AppConstants.sys.mjs
++++ b/toolkit/modules/AppConstants.sys.mjs
+@@ -88,6 +88,8 @@
+   "android",
+ #elif XP_LINUX
+   "linux",
++#elif MOZ_WIDGET_XEVYRON
++  "linux",
+ #else
+   "other",
+ #endif
+--- a/toolkit/xre/nsAppRunner.cpp
++++ b/toolkit/xre/nsAppRunner.cpp
+@@ -2226,7 +2226,8 @@
+          (const char*)gAppData->name);
+ #endif
+ 
+-#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK) || defined(XP_MACOSX)
++#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK) || defined(XP_MACOSX) || \
++    defined(MOZ_WIDGET_XEVYRON)
+   printf("  --headless         Run without a GUI.\n");
+ #endif
+ 
+@@ -4381,9 +4382,14 @@
+   if (CheckArg("headless") || CheckArgExists("screenshot")) {
+     PR_SetEnv("MOZ_HEADLESS=1");
+   }
++#ifdef MOZ_WIDGET_XEVYRON
++  // widget/xevyron has no windows yet, so there is no other way to run.
++  PR_SetEnv("MOZ_HEADLESS=1");
++#endif
+ 
+   if (gfxPlatform::IsHeadless()) {
+-#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK) || defined(XP_MACOSX)
++#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK) || defined(XP_MACOSX) || \
++    defined(MOZ_WIDGET_XEVYRON)
+     printf_stderr("*** You are running in headless mode.\n");
+ #else
+     Output(
+--- a/toolkit/xre/nsXREDirProvider.cpp
++++ b/toolkit/xre/nsXREDirProvider.cpp
+@@ -1167,6 +1167,13 @@
+ #  ifdef ANDROID /* We want (ProfD == ProfLD) on Android. */
+   MOZ_TRY(NS_NewNativeLocalFile(nsDependentCString(homeDir),
+                                 getter_AddRefs(localDir)));
++#  elif defined(MOZ_WIDGET_XEVYRON)
++  // ~/.mozilla, and what can be lost is in ~/.cache/mozilla
++  MOZ_TRY(NS_NewNativeLocalFile(nsDependentCString(homeDir),
++                                getter_AddRefs(localDir)));
++  if (aLocal) {
++    MOZ_TRY(localDir->AppendNative(".cache"_ns));
++  }
+ #  else
+   if (aLocal) {
+     // Not forcing legacy because cache can be lost without consequences, so
+--- a/uriloader/exthandler/moz.build
++++ b/uriloader/exthandler/moz.build
+@@ -87,6 +87,10 @@
+         "unix/nsGNOMERegistry.cpp",
+         "unix/nsMIMEInfoUnix.cpp",
+     ]
++elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "xevyron":
++    UNIFIED_SOURCES += [
++        "unix/nsMIMEInfoUnix.cpp",
++    ]
+ elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "android":
+     UNIFIED_SOURCES += [
+         "android/nsMIMEInfoAndroid.cpp",
+--- a/uriloader/exthandler/unix/nsMIMEInfoUnix.cpp
++++ b/uriloader/exthandler/unix/nsMIMEInfoUnix.cpp
+@@ -4,14 +4,20 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "nsMIMEInfoUnix.h"
+-#include "nsGNOMERegistry.h"
++#ifdef MOZ_WIDGET_GTK
++#  include "nsGNOMERegistry.h"
++#endif
+ #include "nsIGIOService.h"
+ #include "nsNetCID.h"
+ #include "nsIIOService.h"
+ #include "nsLocalFile.h"
+ 
+ nsresult nsMIMEInfoUnix::LoadUriInternal(nsIURI* aURI) {
++#ifdef MOZ_WIDGET_GTK
+   return nsGNOMERegistry::LoadURL(aURI);
++#else
++  return NS_ERROR_NOT_IMPLEMENTED;
++#endif
+ }
+ 
+ NS_IMETHODIMP nsMIMEInfoUnix::GetDefaultExecutable(nsIFile** aExecutable) {
+@@ -36,6 +42,7 @@
+ 
+   *_retval = false;
+ 
++#ifdef MOZ_WIDGET_GTK
+   if (mClass == eProtocolInfo) {
+     *_retval = nsGNOMERegistry::HandlerExists(mSchemeOrType.get());
+   } else {
+@@ -50,6 +57,7 @@
+     }
+     if (mimeInfo) *_retval = true;
+   }
++#endif
+ 
+   if (*_retval) return NS_OK;
+ 
+@@ -63,6 +71,10 @@
+   if (GetDefaultApplication()) {
+     return nsMIMEInfoImpl::LaunchDefaultWithFile(aFile);
+   }
++
++#ifndef MOZ_WIDGET_GTK
++  return NS_ERROR_FILE_NOT_FOUND;
++#else
+ 
+   nsAutoCString nativePath;
+   aFile->GetNativePath(nativePath);
+@@ -89,4 +101,5 @@
+   }
+ 
+   return app->LaunchWithURI(uri, nullptr);
++#endif
+ }
+--- a/widget/GfxInfoOperatingSystemDefs.inc
++++ b/widget/GfxInfoOperatingSystemDefs.inc
+@@ -32,3 +32,4 @@
+ GFXINFO_OS(MacOS11_0, "Darwin 20")
+ GFXINFO_OS(Android, "Android")
+ GFXINFO_OS(Ios, "Ios")
++GFXINFO_OS(Xevyron, "Xevyron")
+--- a/widget/Theme.cpp
++++ b/widget/Theme.cpp
+@@ -113,9 +113,9 @@
+ 
+ }  // namespace
+ 
+-#ifdef ANDROID
++#if defined(ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ already_AddRefed<Theme> do_CreateNativeThemeDoNotUseDirectly() {
+-  // Android doesn't have a native theme.
++  // Android and Xevyron OS don't have a native theme.
+   return do_AddRef(new Theme(Theme::ScrollbarStyle()));
+ }
+ #endif
+@@ -1497,7 +1497,9 @@
+     return MakeUnique<ScrollbarDrawingWin11>();
+   }
+   return MakeUnique<ScrollbarDrawingWin>();
+-#elif defined(MOZ_WIDGET_COCOA) || defined(MOZ_WIDGET_UIKIT)
++#elif defined(MOZ_WIDGET_COCOA) || defined(MOZ_WIDGET_UIKIT) || \
++    defined(MOZ_WIDGET_XEVYRON)
++  // The bars of Xevyron OS are round and have no arrows either.
+   return MakeUnique<ScrollbarDrawingCocoa>();
+ #elif MOZ_WIDGET_GTK
+   return MakeUnique<ScrollbarDrawingGTK>();
+--- a/widget/headless/HeadlessWidget.h
++++ b/widget/headless/HeadlessWidget.h
+@@ -12,7 +12,7 @@
+ 
+ // The various synthesized event values are hardcoded to avoid pulling
+ // in the platform specific widget code.
+-#if defined(MOZ_WIDGET_GTK)
++#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+ #  define MOZ_HEADLESS_SCROLL_MULTIPLIER 3
+ #  define MOZ_HEADLESS_SCROLL_DELTA_MODE \
+     mozilla::dom::WheelEvent_Binding::DOM_DELTA_LINE
+--- a/widget/moz.build
++++ b/widget/moz.build
+@@ -53,7 +53,7 @@
+     "components.conf",
+ ]
+ 
+-if toolkit in ("android", "cocoa", "gtk", "uikit", "windows"):
++if toolkit in ("android", "cocoa", "gtk", "uikit", "windows", "xevyron"):
+     DIRS += [toolkit]
+ 
+ if toolkit == "cocoa":
+@@ -336,7 +336,7 @@
+ if CONFIG["MOZ_X11"] or CONFIG["MOZ_WAYLAND"]:
+     DIRS += ["x11"]
+ 
+-if toolkit in {"gtk", "cocoa", "windows", "android", "uikit"}:
++if toolkit in {"gtk", "cocoa", "windows", "android", "uikit", "xevyron"}:
+     UNIFIED_SOURCES += [
+         "nsBaseFilePicker.cpp",
+     ]
+@@ -346,7 +346,7 @@
+         "nsBaseColorPicker.cpp",
+     ]
+ 
+-if toolkit in ("gtk", "windows", "cocoa", "uikit", "android"):
++if toolkit in ("gtk", "windows", "cocoa", "uikit", "android", "xevyron"):
+     UNIFIED_SOURCES += [
+         "nsNativeTheme.cpp",
+     ]
+--- a/widget/nsIWidget.cpp
++++ b/widget/nsIWidget.cpp
+@@ -2459,7 +2459,7 @@
+   return CreateBidiKeyboardInner();
+ }
+ 
+-#ifdef ANDROID
++#if defined(ANDROID) || defined(MOZ_WIDGET_XEVYRON)
+ already_AddRefed<nsIBidiKeyboard> nsIWidget::CreateBidiKeyboardInner() {
+   // no bidi keyboard implementation
+   return nullptr;
+--- /dev/null
++++ b/widget/xevyron/GfxInfo.cpp
+@@ -0,0 +1,63 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "GfxInfo.h"
++
++namespace mozilla::widget {
++
++const nsTArray<RefPtr<GfxDriverInfo>>& GfxInfo::GetGfxDriverInfo() {
++  return *sDriverInfo;  // no drivers, so no list of bad ones
++}
++
++nsresult GfxInfo::GetFeatureStatusImpl(
++    int32_t aFeature, int32_t* aStatus, nsAString& aSuggestedDriverVersion,
++    const nsTArray<RefPtr<GfxDriverInfo>>& aDriverInfo, nsACString& aFailureId,
++    OperatingSystem* aOS /* = nullptr */) {
++  NS_ENSURE_ARG_POINTER(aStatus);
++  aSuggestedDriverVersion.SetIsVoid(true);
++  *aStatus = nsIGfxInfo::FEATURE_STATUS_UNKNOWN;
++  OperatingSystem os = OperatingSystem::Xevyron;
++  if (aOS) {
++    *aOS = os;
++  }
++  if (sShutdownOccurred) {
++    return NS_OK;
++  }
++
++  switch (aFeature) {
++    // These two work when the processor draws.
++    case nsIGfxInfo::FEATURE_BACKDROP_FILTER:
++    case nsIGfxInfo::FEATURE_WEBRENDER_PARTIAL_PRESENT:
++      return GfxInfoBase::GetFeatureStatusImpl(aFeature, aStatus,
++                                               aSuggestedDriverVersion,
++                                               aDriverInfo, aFailureId, &os);
++    default:
++      *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
++      aFailureId = "FEATURE_FAILURE_NO_GRAPHICS_CARD";
++      return NS_OK;
++  }
++}
++
++#ifdef DEBUG
++
++NS_IMPL_ISUPPORTS_INHERITED(GfxInfo, GfxInfoBase, nsIGfxInfoDebug)
++
++NS_IMETHODIMP GfxInfo::SpoofVendorID(const nsAString&) {
++  return NS_ERROR_FAILURE;
++}
++NS_IMETHODIMP GfxInfo::SpoofDeviceID(const nsAString&) {
++  return NS_ERROR_FAILURE;
++}
++NS_IMETHODIMP GfxInfo::SpoofDriverVersion(const nsAString&) {
++  return NS_ERROR_FAILURE;
++}
++NS_IMETHODIMP GfxInfo::SpoofOSVersion(uint32_t) { return NS_ERROR_FAILURE; }
++NS_IMETHODIMP GfxInfo::SpoofOSVersionEx(uint32_t, uint32_t, uint32_t,
++                                        uint32_t) {
++  return NS_ERROR_FAILURE;
++}
++
++#endif
++
++}  // namespace mozilla::widget
+--- /dev/null
++++ b/widget/xevyron/GfxInfo.h
+@@ -0,0 +1,139 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_GfxInfo_h
++#define widget_xevyron_GfxInfo_h
++
++#include "GfxDriverInfo.h"
++#include "GfxInfoBase.h"
++#include "nsString.h"
++
++namespace mozilla::widget {
++
++// What Firefox asks about the graphics card. Programs on Xevyron OS get none to
++// see: the processor draws everything. So there is nothing to name, and all
++// features that need a card are refused.
++class GfxInfo final : public GfxInfoBase {
++ public:
++  GfxInfo() = default;
++
++  OperatingSystem GetOperatingSystem() override {
++    return OperatingSystem::Xevyron;
++  }
++
++  using GfxInfoBase::GetFeatureStatus;
++  using GfxInfoBase::GetFeatureSuggestedDriverVersion;
++
++  NS_IMETHOD GetDWriteEnabled(bool* aEnabled) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetEmbeddedInFirefoxReality(bool* aEmbedded) override {
++    *aEmbedded = false;
++    return NS_OK;
++  }
++  NS_IMETHOD GetHasBattery(bool* aHasBattery) override {
++    return NS_ERROR_NOT_IMPLEMENTED;
++  }
++  NS_IMETHOD GetWindowProtocol(nsAString& aProtocol) override {
++    return NS_ERROR_NOT_IMPLEMENTED;
++  }
++  NS_IMETHOD GetTestType(nsAString& aTestType) override {
++    return NS_ERROR_NOT_IMPLEMENTED;
++  }
++  NS_IMETHOD GetAdapterRAM(uint32_t* aRAM) override { return NS_ERROR_FAILURE; }
++  NS_IMETHOD GetAdapterRAM2(uint32_t* aRAM) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetIsGPU2Active(bool* aIsActive) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetDrmRenderDevice(nsACString& aDevice) override {
++    return NS_ERROR_NOT_IMPLEMENTED;
++  }
++  NS_IMETHOD GetDWriteVersion(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetCleartypeParameters(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDescription(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDescription2(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDriver(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDriver2(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDriverVendor2(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDriverDate(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterDriverDate2(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterSubsysID(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterSubsysID2(nsAString& aValue) override {
++    return NS_ERROR_FAILURE;
++  }
++  NS_IMETHOD GetAdapterVendorID(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++  NS_IMETHOD GetAdapterVendorID2(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++  NS_IMETHOD GetAdapterDeviceID(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++  NS_IMETHOD GetAdapterDeviceID2(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++  NS_IMETHOD GetAdapterDriverVendor(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++  NS_IMETHOD GetAdapterDriverVersion(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++  NS_IMETHOD GetAdapterDriverVersion2(nsAString& aValue) override {
++    aValue.Truncate();
++    return NS_OK;
++  }
++
++#ifdef DEBUG
++  NS_DECL_ISUPPORTS_INHERITED
++
++  NS_IMETHOD SpoofVendorID(const nsAString& aVendorID) override;
++  NS_IMETHOD SpoofDeviceID(const nsAString& aDeviceID) override;
++  NS_IMETHOD SpoofDriverVersion(const nsAString& aDriverVersion) override;
++  NS_IMETHOD SpoofOSVersion(uint32_t aVersion) override;
++  NS_IMETHOD SpoofOSVersionEx(uint32_t aMajor, uint32_t aMinor, uint32_t aBuild,
++                              uint32_t aRevision) override;
++#endif
++
++ protected:
++  ~GfxInfo() = default;
++
++  nsresult GetFeatureStatusImpl(
++      int32_t aFeature, int32_t* aStatus, nsAString& aSuggestedDriverVersion,
++      const nsTArray<RefPtr<GfxDriverInfo>>& aDriverInfo,
++      nsACString& aFailureId, OperatingSystem* aOS = nullptr) override;
++  const nsTArray<RefPtr<GfxDriverInfo>>& GetGfxDriverInfo() override;
++};
++
++}  // namespace mozilla::widget
++
++#endif  // widget_xevyron_GfxInfo_h
+--- /dev/null
++++ b/widget/xevyron/components.conf
+@@ -0,0 +1,78 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++Headers = ['/widget/xevyron/nsWidgetFactory.h']
++
++InitFunc = 'nsWidgetXevyronModuleCtor'
++UnloadFunc = 'nsWidgetXevyronModuleDtor'
++
++# As on GTK without a screen there is no service for dragging. The pickers for
++# files and colors need windows and are missing too.
++Classes = [
++    {
++        'cid': '{2d96b3df-c051-11d1-a827-0040959a28c9}',
++        'contract_ids': ['@mozilla.org/widget/appshell/xevyron;1'],
++        'legacy_constructor': 'nsAppShellConstructor',
++        'headers': ['/widget/xevyron/nsWidgetFactory.h'],
++        'processes': ProcessSelector.ALLOW_IN_GPU_RDD_VR_SOCKET_UTILITY_AND_GMPLUGIN_PROCESS,
++    },
++    {
++        'cid': '{e9537f8f-c07e-4435-8ab3-83f1ad6e3bbf}',
++        'contract_ids': ['@mozilla.org/gfx/parent/screenmanager;1'],
++        'singleton': True,
++        'type': 'mozilla::widget::ScreenManager',
++        'headers': ['mozilla/StaticPtr.h', 'mozilla/widget/ScreenManager.h'],
++        'constructor': 'mozilla::widget::ScreenManager::GetAddRefedSingleton',
++        'processes': ProcessSelector.ALLOW_IN_GPU_AND_MAIN_PROCESS,
++    },
++    {
++        'cid': '{948a0023-e3a7-11d2-96cf-0060b0fb9956}',
++        'contract_ids': ['@mozilla.org/widget/htmlformatconverter;1'],
++        'type': 'nsHTMLFormatConverter',
++        'headers': ['/widget/nsHTMLFormatConverter.h'],
++    },
++    {
++        'cid': '{b148eed2-236d-11d3-b35c-00a0cc3c1cde}',
++        'contract_ids': ['@mozilla.org/sound;1'],
++        'type': 'mozilla::widget::HeadlessSound',
++        'headers': ['/widget/headless/HeadlessSound.h'],
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++    {
++        'cid': '{8b5314bc-db01-11d2-96ce-0060b0fb9956}',
++        'contract_ids': ['@mozilla.org/widget/transferable;1'],
++        'type': 'nsTransferable',
++        'headers': ['/widget/nsTransferable.h'],
++    },
++    {
++        'cid': '{f55f5d31-dbb7-4d0d-9f6f-a4f4cd8e8ef1}',
++        'contract_ids': ['@mozilla.org/widget/parent/clipboard;1'],
++        'interfaces': ['nsIClipboard'],
++        'type': 'nsIClipboard',
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++    {
++        'cid': '{77221d5a-1dd2-11b2-8c69-c710f15d2ed5}',
++        'contract_ids': ['@mozilla.org/widget/clipboardhelper;1'],
++        'type': 'nsClipboardHelper',
++        'headers': ['/widget/nsClipboardHelper.h'],
++    },
++    {
++        'name': 'GfxInfo',
++        'cid': '{d755a760-9f27-11df-0800-200c9a664242}',
++        'contract_ids': ['@mozilla.org/gfx/info;1'],
++        'type': 'mozilla::widget::GfxInfo',
++        'headers': ['/widget/xevyron/GfxInfo.h'],
++        'init_method': 'Init',
++        'processes': ProcessSelector.ALLOW_IN_GPU_PROCESS,
++    },
++    {
++        'cid': '{6987230e-0098-4e78-bc5f-1493ee7519fa}',
++        'contract_ids': ['@mozilla.org/widget/useridleservice;1'],
++        'singleton': True,
++        'type': 'nsUserIdleService',
++        'headers': ['/widget/xevyron/nsUserIdleServiceXevyron.h'],
++        'constructor': 'nsUserIdleServiceXevyron::GetInstance',
++    },
++]
+--- /dev/null
++++ b/widget/xevyron/moz.build
+@@ -0,0 +1,29 @@
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++with Files("**"):
++    BUG_COMPONENT = ("Core", "Widget")
++
++# The connection to Xevyron OS. It has no windows yet: Firefox always runs as
++# with --headless, and widget/headless does the work of a window.
++
++UNIFIED_SOURCES += [
++    "GfxInfo.cpp",
++    "nsAppShell.cpp",
++    "nsLookAndFeel.cpp",
++    "nsWidgetFactory.cpp",
++]
++
++XPCOM_MANIFESTS += [
++    "components.conf",
++]
++
++include("/ipc/chromium/chromium-config.mozbuild")
++
++FINAL_LIBRARY = "xul"
++
++LOCAL_INCLUDES += [
++    "/widget",
++    "/widget/headless",
++]
+--- /dev/null
++++ b/widget/xevyron/nsAppShell.cpp
+@@ -0,0 +1,88 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsAppShell.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <unistd.h>
++
++#include "HeadlessScreenHelper.h"
++#include "mozilla/BackgroundHangMonitor.h"
++#include "mozilla/Hal.h"
++#include "mozilla/ProfilerLabels.h"
++#include "mozilla/ProfilerThreadSleep.h"
++#include "mozilla/UniquePtr.h"
++#include "mozilla/widget/ScreenManager.h"
++#include "nsXULAppAPI.h"
++
++using namespace mozilla;
++using namespace mozilla::widget;
++
++nsAppShell::~nsAppShell() {
++  if (mWakeRead >= 0) {
++    close(mWakeRead);
++    close(mWakeWrite);
++  }
++}
++
++nsresult nsAppShell::Init() {
++  hal::Init();
++
++  if (XRE_IsParentProcess()) {
++    ScreenManager::GetSingleton().SetHelper(MakeUnique<HeadlessScreenHelper>());
++  }
++
++  int ends[2];
++  if (pipe2(ends, O_CLOEXEC | O_NONBLOCK)) {
++    return NS_ERROR_FAILURE;
++  }
++  mWakeRead = ends[0];
++  mWakeWrite = ends[1];
++
++  return nsBaseAppShell::Init();
++}
++
++// Any thread. A full pipe is no loss: then the loop is woken anyway.
++void nsAppShell::ScheduleNativeEventCallback() {
++  const char byte = 0;
++  ssize_t n;
++  do {
++    n = write(mWakeWrite, &byte, 1);
++  } while (n < 0 && errno == EINTR);
++}
++
++bool nsAppShell::ProcessNextNativeEvent(bool aMayWait) {
++  if (mSuspendNativeCount) {
++    return false;
++  }
++
++  struct pollfd wake = {mWakeRead, POLLIN, 0};
++  int ready;
++  if (aMayWait) {
++    BackgroundHangMonitor().NotifyWait();
++    {
++      AUTO_PROFILER_LABEL("nsAppShell::ProcessNextNativeEvent", IDLE);
++      AUTO_PROFILER_THREAD_SLEEP;
++      do {
++        ready = poll(&wake, 1, -1);
++      } while (ready < 0 && errno == EINTR);
++    }
++    BackgroundHangMonitor().NotifyActivity();
++  } else {
++    ready = poll(&wake, 1, 0);
++  }
++  if (ready <= 0) {
++    return false;
++  }
++
++  // One byte for one callback, for the callback can come back in here.
++  char byte;
++  if (read(mWakeRead, &byte, 1) != 1) {
++    return false;
++  }
++  NativeEventCallback();
++  return true;
++}
+--- /dev/null
++++ b/widget/xevyron/nsAppShell.h
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsAppShell_h
++#define widget_xevyron_nsAppShell_h
++
++#include "nsBaseAppShell.h"
++
++// The loop of the main thread. It sleeps in poll() on a pipe, and other threads
++// wake it by writing a byte. The window system will be a second descriptor.
++class nsAppShell final : public nsBaseAppShell {
++ public:
++  nsAppShell() = default;
++
++  nsresult Init();
++
++  void ScheduleNativeEventCallback() override;
++  bool ProcessNextNativeEvent(bool aMayWait) override;
++
++ private:
++  virtual ~nsAppShell();
++
++  int mWakeRead = -1;
++  int mWakeWrite = -1;
++};
++
++#endif  // widget_xevyron_nsAppShell_h
+--- /dev/null
++++ b/widget/xevyron/nsLookAndFeel.cpp
+@@ -0,0 +1,199 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsLookAndFeel.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++#include <iterator>
++
++#include "gfxFont.h"
++#include "gfxFontConstants.h"
++#include "mozilla/FontPropertyTypes.h"
++#include "mozilla/ServoStyleConsts.h"
++#include "nsStyleConsts.h"
++
++using namespace mozilla;
++
++// From the C library of the system: a setting of the user, or else one of the
++// computer. Its header, <xev.h>, does not go together with <unistd.h>.
++extern "C" bool config_get(const char* aKey, char* aOut, size_t aSize);
++
++// The accent colors in the order of the setting: user/lib/widgets.c there.
++static constexpr struct {
++  nscolor mLight, mDark;
++} kAccents[] = {
++    {NS_RGB(0x0A, 0x7A, 0xFF), NS_RGB(0x2A, 0x8C, 0xFF)},  // blue
++    {NS_RGB(0xA0, 0x50, 0xE0), NS_RGB(0xB5, 0x65, 0xF2)},  // purple
++    {NS_RGB(0xF2, 0x43, 0x7F), NS_RGB(0xFF, 0x5C, 0x93)},  // pink
++    {NS_RGB(0xF0, 0x45, 0x3A), NS_RGB(0xFF, 0x5A, 0x50)},  // red
++    {NS_RGB(0xF5, 0x82, 0x15), NS_RGB(0xFF, 0x97, 0x30)},  // orange
++    {NS_RGB(0x2D, 0xA8, 0x4F), NS_RGB(0x3C, 0xC4, 0x65)},  // green
++    {NS_RGB(0x7C, 0x81, 0x8C), NS_RGB(0x90, 0x97, 0xA3)},  // graphite
++};
++
++void nsLookAndFeel::ReadSettings() {
++  if (mRead) {
++    return;
++  }
++  mRead = true;
++  char value[32];
++  mDark = config_get("theme", value, sizeof(value)) && !strcmp(value, "dark");
++  int accent = config_get("accent", value, sizeof(value)) ? atoi(value) : 0;
++  mAccent = accent >= 0 && accent < int(std::size(kAccents)) ? accent : 0;
++}
++
++void nsLookAndFeel::NativeInit() {
++  ReadSettings();
++  RecordTelemetry();
++}
++
++void nsLookAndFeel::RefreshImpl() {
++  nsXPLookAndFeel::RefreshImpl();
++  mRead = false;
++}
++
++nsresult nsLookAndFeel::NativeGetColor(ColorID aID, ColorScheme aScheme,
++                                       nscolor& aResult) {
++  ReadSettings();
++  const bool dark = aScheme == ColorScheme::Dark;
++  const nscolor accent =
++      dark ? kAccents[mAccent].mDark : kAccents[mAccent].mLight;
++  switch (aID) {
++    case ColorID::Accentcolor:
++    case ColorID::Selecteditem:
++      aResult = accent;
++      break;
++    case ColorID::Accentcolortext:
++    case ColorID::Selecteditemtext:
++      aResult = NS_RGB(0xFF, 0xFF, 0xFF);
++      break;
++    case ColorID::Highlight:
++      aResult = NS_RGBA(NS_GET_R(accent), NS_GET_G(accent), NS_GET_B(accent),
++                        dark ? 0x70 : 0x48);
++      break;
++    case ColorID::Highlighttext:
++      aResult = NS_SAME_AS_FOREGROUND_COLOR;
++      break;
++    default:
++      aResult = GetStandinForNativeColor(aID, aScheme);
++      break;
++  }
++  return NS_OK;
++}
++
++nsresult nsLookAndFeel::NativeGetInt(IntID aID, int32_t& aResult) {
++  ReadSettings();
++  switch (aID) {
++    case IntID::SystemUsesDarkTheme:
++      aResult = mDark;
++      break;
++    case IntID::PrimaryPointerCapabilities:
++    case IntID::AllPointerCapabilities:
++      aResult = static_cast<int32_t>(PointerCapabilities::Fine |
++                                     PointerCapabilities::Hover);
++      break;
++    case IntID::CaretBlinkTime:
++      aResult = 530;
++      break;
++    case IntID::CaretWidth:
++      aResult = 2;
++      break;
++    case IntID::SelectTextfieldsOnKeyFocus:
++    case IntID::SkipNavigatingDisabledMenuItem:
++      aResult = 1;
++      break;
++    case IntID::SubmenuDelay:
++      aResult = 200;
++      break;
++    case IntID::DragThresholdX:
++    case IntID::DragThresholdY:
++      aResult = 4;
++      break;
++    case IntID::ScrollArrowStyle:
++      aResult = eScrollArrow_None;
++      break;
++    case IntID::ScrollButtonMiddleMouseButtonAction:
++    case IntID::ScrollButtonRightMouseButtonAction:
++      aResult = 3;
++      break;
++    case IntID::TreeOpenDelay:
++    case IntID::TreeCloseDelay:
++      aResult = 1000;
++      break;
++    case IntID::TreeLazyScrollDelay:
++      aResult = 150;
++      break;
++    case IntID::TreeScrollDelay:
++      aResult = 100;
++      break;
++    case IntID::TreeScrollLinesMax:
++      aResult = 3;
++      break;
++    case IntID::AlertNotificationOrigin:
++      aResult = NS_ALERT_TOP;
++      break;
++    case IntID::IMERawInputUnderlineStyle:
++    case IntID::IMESelectedRawTextUnderlineStyle:
++    case IntID::IMEConvertedTextUnderlineStyle:
++    case IntID::IMESelectedConvertedTextUnderline:
++      aResult = static_cast<int32_t>(StyleTextDecorationStyle::Solid);
++      break;
++    case IntID::SpellCheckerUnderlineStyle:
++      aResult = static_cast<int32_t>(StyleTextDecorationStyle::Dotted);
++      break;
++    case IntID::ContextMenuOffsetVertical:
++    case IntID::ContextMenuOffsetHorizontal:
++      aResult = 2;
++      break;
++    case IntID::MenusCanOverlapOSBar:
++    case IntID::UseOverlayScrollbars:
++    case IntID::AllowOverlayScrollbarsOverlap:
++    case IntID::UseAccessibilityTheme:
++    case IntID::ScrollButtonLeftMouseButtonAction:
++    case IntID::ChosenMenuItemsShouldBlink:
++    case IntID::MenuBarDrag:
++    case IntID::ScrollbarButtonAutoRepeatBehavior:
++    case IntID::SwipeAnimationEnabled:
++    case IntID::ScrollbarDisplayOnMouseMove:
++    case IntID::ScrollbarFadeBeginDelay:
++    case IntID::ScrollbarFadeDuration:
++    case IntID::PrefersReducedMotion:
++    case IntID::PrefersReducedTransparency:
++    case IntID::InvertedColors:
++      aResult = 0;
++      break;
++    case IntID::ScrollToClick:
++      aResult = 1;
++      break;
++    default:
++      aResult = 0;
++      return NS_ERROR_FAILURE;
++  }
++  return NS_OK;
++}
++
++nsresult nsLookAndFeel::NativeGetFloat(FloatID aID, float& aResult) {
++  switch (aID) {
++    case FloatID::IMEUnderlineRelativeSize:
++    case FloatID::SpellCheckerUnderlineRelativeSize:
++      aResult = 1.0f;
++      return NS_OK;
++    default:
++      aResult = -1.0f;
++      return NS_ERROR_FAILURE;
++  }
++}
++
++bool nsLookAndFeel::NativeGetFont(FontID aID, nsString& aName,
++                                  gfxFontStyle& aStyle) {
++  aStyle.style = FontSlantStyle::NORMAL;
++  aStyle.weight = FontWeight::NORMAL;
++  aStyle.stretch = FontStretch::NORMAL;
++  aStyle.size = 14;
++  aStyle.systemFont = true;
++  aName.AssignLiteral("Xevyron Sans");
++  return true;
++}
+--- /dev/null
++++ b/widget/xevyron/nsLookAndFeel.h
+@@ -0,0 +1,33 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsLookAndFeel_h
++#define widget_xevyron_nsLookAndFeel_h
++
++#include "nsXPLookAndFeel.h"
++
++// Colors, times and sizes as the applications of Xevyron OS have them. Light or
++// dark and the accent color come from the settings of the user.
++class nsLookAndFeel final : public nsXPLookAndFeel {
++ public:
++  nsLookAndFeel() = default;
++  virtual ~nsLookAndFeel() = default;
++
++  void NativeInit() override;
++  void RefreshImpl() override;
++  nsresult NativeGetInt(IntID, int32_t& aResult) override;
++  nsresult NativeGetFloat(FloatID, float& aResult) override;
++  nsresult NativeGetColor(ColorID, ColorScheme, nscolor& aResult) override;
++  bool NativeGetFont(FontID, nsString& aName, gfxFontStyle&) override;
++  char16_t GetPasswordCharacterImpl() override { return 0x2022; }
++
++ private:
++  void ReadSettings();
++
++  bool mRead = false;
++  bool mDark = false;
++  unsigned mAccent = 0;
++};
++
++#endif  // widget_xevyron_nsLookAndFeel_h
+--- /dev/null
++++ b/widget/xevyron/nsUserIdleServiceXevyron.h
+@@ -0,0 +1,34 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsUserIdleServiceXevyron_h
++#define widget_xevyron_nsUserIdleServiceXevyron_h
++
++#include "mozilla/AppShutdown.h"
++#include "nsUserIdleService.h"
++
++// The system does not say how long nobody has touched the computer. The common
++// service then counts from the last event that Firefox itself has got.
++class nsUserIdleServiceXevyron final : public nsUserIdleService {
++ public:
++  NS_INLINE_DECL_REFCOUNTING_INHERITED(nsUserIdleServiceXevyron,
++                                       nsUserIdleService)
++
++  bool PollIdleTime(uint32_t* aIdleTime) override { return false; }
++
++  static already_AddRefed<nsUserIdleService> GetInstance() {
++    RefPtr<nsUserIdleService> service = nsUserIdleService::GetInstance();
++    if (!service && !mozilla::AppShutdown::IsInOrBeyond(
++                        mozilla::ShutdownPhase::AppShutdownConfirmed)) {
++      service = new nsUserIdleServiceXevyron();
++    }
++    return service.forget();
++  }
++
++ protected:
++  nsUserIdleServiceXevyron() = default;
++  virtual ~nsUserIdleServiceXevyron() = default;
++};
++
++#endif  // widget_xevyron_nsUserIdleServiceXevyron_h
+--- /dev/null
++++ b/widget/xevyron/nsWidgetFactory.cpp
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsWidgetFactory.h"
++
++#include "HeadlessClipboard.h"
++#include "MediaKeysEventSourceFactory.h"
++#include "mozilla/Components.h"
++#include "mozilla/WidgetUtils.h"
++#include "nsAppShell.h"
++#include "nsAppShellSingleton.h"
++#include "nsIWidget.h"
++#include "nsLookAndFeel.h"
++
++using namespace mozilla;
++using namespace mozilla::widget;
++
++NS_IMPL_COMPONENT_FACTORY(nsIClipboard) {
++  nsCOMPtr<nsIClipboard> inst = new HeadlessClipboard();
++  return inst.forget().downcast<nsISupports>();
++}
++
++nsresult nsWidgetXevyronModuleCtor() { return nsAppShellInit(); }
++
++void nsWidgetXevyronModuleDtor() {
++  WidgetUtils::Shutdown();
++  nsLookAndFeel::Shutdown();
++  nsAppShellShutdown();
++}
++
++// Real windows are not written yet. XRE_mainInit switches to headless mode, so
++// nobody asks for them; whoever does gets a clean failure and no wrong window.
++already_AddRefed<nsIWidget> nsIWidget::CreateTopLevelWindow() {
++  NS_WARNING("There are no windows on Xevyron OS yet");
++  return nullptr;
++}
++
++already_AddRefed<nsIWidget> nsIWidget::CreateChildWindow() {
++  NS_WARNING("There are no windows on Xevyron OS yet");
++  return nullptr;
++}
++
++namespace mozilla::widget {
++
++// The system does not hand the keys for playing and pausing to programs.
++dom::MediaControlKeySource* CreateMediaControlKeySource() { return nullptr; }
++
++}  // namespace mozilla::widget
+--- /dev/null
++++ b/widget/xevyron/nsWidgetFactory.h
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsWidgetFactory_h
++#define widget_xevyron_nsWidgetFactory_h
++
++#include "nsID.h"
++#include "nscore.h"
++
++class nsISupports;
++
++nsresult nsAppShellConstructor(const nsIID& iid, void** result);
++
++nsresult nsWidgetXevyronModuleCtor();
++void nsWidgetXevyronModuleDtor();
++
++#endif  // widget_xevyron_nsWidgetFactory_h
+--- a/xpcom/build/BinaryPath.h
++++ b/xpcom/build/BinaryPath.h
+@@ -19,7 +19,10 @@
+     defined(__FreeBSD_kernel__) || defined(__NetBSD__) || defined(__OpenBSD__)
+ #  include <sys/sysctl.h>
+ #endif
+-#if defined(__OpenBSD__)
++#if defined(__xevyron__)
++#  include <errno.h>
++#endif
++#if defined(__OpenBSD__) || defined(__xevyron__)
+ #  include <sys/stat.h>
+ #endif
+ #include "mozilla/UniquePtr.h"
+@@ -195,18 +198,21 @@
+     return NS_OK;
+   }
+ 
+-#elif defined(__OpenBSD__)
++#elif defined(__OpenBSD__) || defined(__xevyron__)
+   static nsresult Get(char aResult[MAXPATHLEN]) {
+     static bool cached = false;
+     static char cachedPath[MAXPATHLEN];
+     nsresult r;
+-    int mib[4];
+     if (cached) {
+       if (strlcpy(aResult, cachedPath, MAXPATHLEN) >= MAXPATHLEN) {
+         return NS_ERROR_FAILURE;
+       }
+       return NS_OK;
+     }
++#  ifdef __xevyron__
++    r = GetFromArgv0(program_invocation_name, aResult);
++#  else
++    int mib[4];
+     mib[0] = CTL_KERN;
+     mib[1] = KERN_PROC_ARGS;
+     mib[2] = getpid();
+@@ -223,6 +229,7 @@
+     }
+ 
+     r = GetFromArgv0(argv[0], aResult);
++#  endif
+     if (NS_SUCCEEDED(r)) {
+       if (strlcpy(cachedPath, aResult, MAXPATHLEN) >= MAXPATHLEN) {
+         return NS_ERROR_FAILURE;
+@@ -244,6 +251,11 @@
+     }
+ 
+     const char* path = getenv("PATH");
++#  ifdef __xevyron__
++    if (!path) {
++      path = "/bin:/apps";  // where the system looks then
++    }
++#  endif
+     if (!path) {
+       return NS_ERROR_FAILURE;
+     }
+--- a/xpcom/glue/standalone/nsXPCOMGlue.cpp
++++ b/xpcom/glue/standalone/nsXPCOMGlue.cpp
+@@ -363,6 +363,20 @@
+ };
+ #endif
+ 
++#ifdef __xevyron__
++// There are no shared libraries: the large library is part of this program.
++namespace mozilla {
++
++extern "C" void NS_FROZENCALL XRE_GetBootstrap(Bootstrap::UniquePtr& b);
++
++BootstrapResult GetBootstrap(const char*, LibLoadingStrategy) {
++  Bootstrap::UniquePtr b;
++  XRE_GetBootstrap(b);
++  return b;
++}
++
++}  // namespace mozilla
++#else
+ namespace mozilla {
+ 
+ BootstrapResult GetBootstrap(const char* aXPCOMFile,
+@@ -462,3 +476,4 @@
+ }
+ 
+ }  // namespace mozilla
++#endif  // __xevyron__
+--- a/xpcom/io/SpecialSystemDirectory.cpp
++++ b/xpcom/io/SpecialSystemDirectory.cpp
+@@ -420,8 +420,32 @@
+       file = std::move(home);
+     }
+   } else {
++#ifdef MOZ_WIDGET_XEVYRON
++    // The folders in a home have these names, whatever the language is.
++    rv = GetUnixHomeDir(getter_AddRefs(file));
++    if (NS_FAILED(rv)) {
++      return rv;
++    }
++    rv = file->AppendNative(Unix_XDG_Download == aSystemDirectory
++                                ? "Downloads"_ns
++                                : "Documents"_ns);
++    if (NS_FAILED(rv)) {
++      return rv;
++    }
++    rv = file->Exists(&exists);
++    if (NS_FAILED(rv)) {
++      return rv;
++    }
++    if (!exists) {
++      rv = file->Create(nsIFile::DIRECTORY_TYPE, 0755);
++      if (NS_FAILED(rv)) {
++        return rv;
++      }
++    }
++#else
+     // no fallback for the other XDG dirs
+     return NS_ERROR_FAILURE;
++#endif
+   }
+ 
+   *aFile = nullptr;
+--- a/xpcom/reflect/xptcall/md/unix/moz.build
++++ b/xpcom/reflect/xptcall/md/unix/moz.build
+@@ -29,6 +29,7 @@
+     "NetBSD",
+     "OpenBSD",
+     "SunOS",
++    "Xevyron",
+ ) or CONFIG["OS_ARCH"].startswith("GNU_"):
+     if CONFIG["TARGET_CPU"] == "x86_64":
+         SOURCES += [

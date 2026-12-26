@@ -13,6 +13,7 @@ struct file_ops {
     void    (*release)(struct file *f);
     u64     (*size)(struct file *f);                   /* only what has one can be positioned */
     i64     (*queued)(struct file *f);                 /* bytes that were written and wait in the device */
+    i64     (*ready)(struct file *f);                  /* bytes that can be read without waiting */
 };
 
 struct file {
@@ -23,6 +24,9 @@ struct file {
     void *priv;
     struct inode *inode;
     char *path;                                        /* of a folder: how it was opened */
+    u32 wait_in, wait_out, options;                    /* of a socket: how many milliseconds reading and writing may take, 0 = for ever; what SOCK_SETOPTIONS has said */
+    u32 linger, lock;                                  /* see SOCK_LINGER; LOCK_SH or LOCK_EX while it has one, */
+    struct file *lnext;                                /* and the next one that has a lock on the same file */
 };
 
 /* Filesystem driver interface. All calls run under fs->lock. */
@@ -54,6 +58,9 @@ struct inode {
     const struct file_ops *dev;                        /* FT_CHAR */
     struct inode *next;                                /* per-fs cache */
     struct filemap *map;                               /* while programs have it in their memory */
+    struct file *locks;                                /* the open files that have a lock on it */
+    struct range *ranges;                              /* the locks on parts of it */
+    u32 writers, running;                              /* open files that can change it; processes that show it as their program: then nobody can */
 };
 
 struct fs {
@@ -85,18 +92,27 @@ int  vfs_rename(const char *from, const char *to);
 int  vfs_truncate(const char *abspath, u64 size);
 int  vfs_statfs(const char *abspath, struct statfs *out);
 int  vfs_sync(void);
-int  vfs_program(const char *abspath, u8 **data, size_t *size, struct owner *own);
+int  vfs_program(const char *abspath, u8 **data, size_t *size, struct owner *own, struct filemap **map); /* map: it is a large one, and data only its beginning. Ends with program_put() */
 
 struct file *file_new(u32 type, u32 flags, const struct file_ops *ops, void *priv);
 struct file *file_get(struct file *f);
+struct file *file_reader(struct file *f);              /* the same contents, opened a second time and only for reading; NULL: not enough memory */
 void file_put(struct file *f);
 ssize_t file_read(struct file *f, void *buf, size_t n);
 ssize_t file_write(struct file *f, const void *buf, size_t n);
+ssize_t file_read_at(struct file *f, void *buf, size_t n, u64 *at);
+ssize_t file_write_at(struct file *f, const void *buf, size_t n, u64 *at);
+u64  file_until(const struct file *f, u32 ms);   /* until when to wait if that may take so long, 0 = for ever; -> 0: not at all */
+int  wait_until(struct waitq *q, u64 until);     /* -EAGAIN when the time is over */
 int  file_truncate(struct file *f, u64 size);
 i64  file_seek(struct file *f, i64 off, int whence);
 int  file_stat(struct file *f, struct stat *st);
 int  file_readdir(struct file *f, struct dirent *d);
 int  file_poll(struct file *f);
+int  file_lock(struct file *f, u32 how);         /* FD_LOCK. May sleep */
+int  file_range(struct file *f, struct filerange *k); /* FD_RANGE. May sleep */
+void file_ranges_end(struct file *f, struct proc *p); /* before p closes one of its descriptors of the file */
+i64  file_ready(struct file *f);
 
 /* inode cache helpers for filesystem drivers */
 struct inode *inode_get(struct fs *fs, u64 ino, bool *fresh);
@@ -127,6 +143,9 @@ void filemap_grow_locked(struct inode *i, u64 old);    /* what is behind the old
 void filemap_hide_locked(struct inode *i, u64 size);   /* before the file becomes shorter: programs lose the pages behind it */
 void filemap_cut_locked(struct inode *i, u64 size);    /* and afterwards */
 
+void program_put(struct filemap *m);                   /* a process that showed it has ended. The last few stay in memory, for the next time. May sleep */
+void program_tidy(void);                               /* but not those that were deleted or are going to change. May sleep */
+
 int  memfile_create(struct file **out);                /* a file without a name, tmpfs.c */
 struct fs *tmpfs_create(const char *name, u32 mode);
 void devfs_init(void);
@@ -138,6 +157,8 @@ int  pty_create(struct file **master, struct file **slave);
 int  tty_ctl(struct file *f, int op, u64 arg);
 i64  local_call(int op, u64 a, u64 b, u64 c);   /* SYS_local, see local.c */
 bool local_too_long(const struct file *f, size_t n);
+int  local_name(struct file *f, bool peer, char out[108]);
+int  local_kind(struct file *f);
 void local_only_flying(void);                   /* no process has this file any more, but it waits somewhere to be received */
 int  fd_install(struct file *f);                /* -> descriptor of the current process; without a free one the file is given back */
 void tty_console_init(void);                    /* serial console terminal, /dev/console */

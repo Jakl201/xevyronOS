@@ -1,5 +1,6 @@
 /* Files in memory, protection, sockets between processes and descriptors that travel: what large programs from elsewhere are built on.
  * Prints one line for each thing that is wrong. mapping FOLDER [PART]: where its files go. The other words are for the processes it starts itself. */
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -113,6 +114,18 @@ static ssize_t get(int s, char *text, size_t size, int *fds, int *n, int *flags)
     if (h && h->cmsg_level == SOL_SOCKET && h->cmsg_type == SCM_RIGHTS) { *n = (int)((h->cmsg_len - CMSG_LEN(0)) / sizeof(int)); memcpy(fds, CMSG_DATA(h), *n * sizeof(int)); }
     return r;
 }
+static void *number_of(void *p) { *(int *)p = gettid(); return p; }
+static void t_reader(void) { /* a second descriptor that cannot write, whatever is tried */
+    int fd = memfd_create("both", 0), r, s[2], got[2], n = 2, pp[2], id[4]; char b[8] = "", text[16]; pthread_t t[4]; void *p; CHECK(!ftruncate(fd, PAGE)); char *w = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); strcpy(w, "first");
+    CHECK((r = fcntl(fd, F_DUPFD_RDONLY, 20)) >= 20 && (fcntl(r, F_GETFL) & O_ACCMODE) == O_RDONLY && fcntl(r, F_GETFD) == FD_CLOEXEC); CHECK(pread(r, b, 5, 0) == 5 && !strcmp(b, "first")); errno = 0; CHECK(write(r, "x", 1) == -1 && errno == EBADF); CHECK(ftruncate(r, 0) == -1);
+    CHECK(mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, r, 0) == MAP_FAILED); char *v = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, r, 0); CHECK(v != MAP_FAILED && !strcmp(v, "first")); strcpy(w, "later"); CHECK(!strcmp(v, "later")); CHECK(mprotect(v, PAGE, PROT_READ | PROT_WRITE) == -1);
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, s) && give(s[0], "abcd", &r, 1) == 5 && get(s[1], text, sizeof text, got, &n, NULL) == 5 && n == 1); CHECK((fcntl(got[0], F_GETFL) & O_ACCMODE) == O_RDONLY && write(got[0], "x", 1) == -1 && mmap(NULL, PAGE, PROT_WRITE, MAP_SHARED, got[0], 0) == MAP_FAILED); close(got[0]); close(s[0]); close(s[1]);
+    CHECK((n = fcntl(r, F_DUPFD_RDONLY, 0)) >= 0); close(fd); close(r); munmap(w, PAGE); CHECK(!strcmp(v, "later") && pread(n, b, 5, 0) == 5 && !strcmp(b, "later")); munmap(v, PAGE); close(n);
+    CHECK(!pipe2(pp, O_NONBLOCK | O_CLOEXEC)); errno = 0; CHECK(read(pp[0], b, 1) == -1 && errno == EAGAIN); errno = 0; CHECK(fcntl(pp[0], F_DUPFD_RDONLY, 0) == -1 && errno == EINVAL); errno = 0; CHECK(fcntl(999, F_DUPFD_RDONLY, 0) == -1 && errno == EBADF); close(pp[0]); close(pp[1]); errno = 0; CHECK(pipe2(pp, O_APPEND) == -1 && errno == EINVAL);
+    int o = open("/tmp/reader", O_WRONLY | O_CREAT, 0600); errno = 0; CHECK(fcntl(o, F_DUPFD_RDONLY, 0) == -1 && errno == EINVAL); close(o); unlink("/tmp/reader");
+    CHECK(gettid() == getpid()); for (int i = 0; i < 4; i++) CHECK(!pthread_create(&t[i], NULL, number_of, &id[i])); for (int i = 0; i < 4; i++) { CHECK(!pthread_join(t[i], &p) && id[i] > 0 && id[i] != getpid()); for (int k = 0; k < i; k++) CHECK(id[k] != id[i]); }
+    CHECK(!dlopen("libnothing.so", RTLD_NOW) && dlerror() && !dlerror());
+}
 static int open_files(void) { int n = 0; for (int i = 0; i < 256; i++) n += fcntl(i, F_GETFL) >= 0; return n; }
 static int one[2]; static size_t moved;
 static void *pump(void *arg) { static unsigned char b[5000]; ssize_t r; while ((r = read(one[1], b, sizeof b)) > 0) { for (ssize_t i = 0; i < r; i++) if (b[i] != pattern(moved + (size_t)i)) return (void *)1; moved += (size_t)r; } return arg; }
@@ -148,7 +161,7 @@ static void t_spawn(void) { /* more descriptors than three for a new process */
     int s[2]; char b[8]; posix_spawn_file_actions_t f; int pid, st; char *av[] = {self, (char *)"seven", NULL};
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, s)); posix_spawn_file_actions_init(&f); CHECK(!posix_spawn_file_actions_adddup2(&f, s[1], 7) && !posix_spawn_file_actions_adddup2(&f, s[1], 40) && !posix_spawn_file_actions_addclose(&f, 40)); CHECK(!posix_spawn(&pid, self, &f, NULL, av, environ)); close(s[1]);
     CHECK(read(s[0], b, 8) == 2 && !memcmp(b, "ok", 2)); waitpid(pid, &st, 0); CHECK(!st); close(s[0]); CHECK(sysconf(_SC_NPROCESSORS_ONLN) >= 1 && sysconf(_SC_PHYS_PAGES) > 1000);
-    int many[240], n = 0, p[2]; fd_set r; struct timeval now = {0, 0}; CHECK(!pipe(p)); while (n < 240 && (many[n] = dup(p[0])) >= 0) n++; CHECK(n > 200 && many[n - 1] > 200); /* a lot of descriptors at once */
+    int many[1000], n = 0, p[2]; fd_set r; struct timeval now = {0, 0}; CHECK(!pipe(p)); while (n < 1000 && (many[n] = dup(p[0])) >= 0) n++; CHECK(n == 1000 && many[n - 1] >= 1000); /* a lot of descriptors at once */
     FD_ZERO(&r); FD_SET(many[n - 1], &r); CHECK(select(many[n - 1] + 1, &r, NULL, NULL, &now) == 0 && !FD_ISSET(many[n - 1], &r)); FD_SET(many[n - 1], &r); CHECK(write(p[1], "x", 1) == 1 && select(many[n - 1] + 1, &r, NULL, NULL, &now) == 1 && FD_ISSET(many[n - 1], &r)); while (n) close(many[--n]); close(p[0]); close(p[1]);
     for (size_t al = 8; al <= 65536; al *= 2) { void *p = NULL; if (posix_memalign(&p, al, 100) || (size_t)p % al) { CHECK(false); break; } memset(p, 1, 100); p = realloc(p, 5000); if (((char *)p)[99] != 1) CHECK(false); free(p); } CHECK(posix_memalign((void **)&av[0], 24, 1) == EINVAL);
 }

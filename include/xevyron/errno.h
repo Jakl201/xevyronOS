@@ -71,6 +71,7 @@
 #define ENOTCONN 107
 #define ETIMEDOUT 110
 #define ECONNREFUSED 111
+#define EHOSTDOWN 112
 #define EHOSTUNREACH 113
 #define ETLS 200        /* encrypted connections, see tls.h: no agreement about the encryption */
 #define ECERTISSUER 201 /* nobody this computer trusts has signed the certificate */

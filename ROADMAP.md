@@ -21,7 +21,7 @@
 | Applications with permissions, packages | `apps_*` |
 | Widgets of any application | `apps_widgets` |
 | Compiler, debugger, projects, Studio, examples | `compiler*`, `debugger`, `projects`, `studio`, `examples` |
-| Standard C and POSIX, exact numbers | `standard_c`, `numbers` |
+| Standard C and POSIX, exact numbers | `standard_c`, `sockets`, `sharing`, `patterns`, `numbers` |
 | zlib, libpng, libjpeg-turbo, FreeType | `lib_*` |
 | PNG and JPEG everywhere | `pictures`, `pictures_desktop` |
 | Installation on a drive | `install`, `install_nvme`, `install_faults`, `install_source`, `install_files`, `installer_window`, `program_model` |
@@ -36,6 +36,11 @@
 | The packages Freedoom and Lua | `ports_*` |
 | FFmpeg and the player Cinema | `cinema_*` |
 | Encrypted connections and certificates | `tls_*` |
+| Rust: compiler, standard library, packages | `rust_*` |
+| Programs that handle their own faults | `faults` |
+| Large programs, shown from their file | `large_program` |
+| SpiderMonkey, where it has been built | `scripts`, `scripts_jit`, `scripts_language` |
+| NSPR and NSS, where they have been built | `nspr`, `nss` |
 | Faults that were fixed stay fixed | `old_faults` |
 
 ## Next
@@ -43,7 +48,7 @@
 In this order, because each step makes the later ones safer or possible:
 
 1. **Real hardware:** reports from physical computers come first. Then more network adapters (Intel I225, Realtek), and an installation that leaves other systems on the drive alone.
-2. **For large ports:** VLC without Qt, or the libraries below GTK. The small libraries in C, what the kernel lacked, C++ with its library, FFmpeg and TLS are done. The way from there to VLC, GIMP and Firefox is in [docs/PORTING.md](docs/PORTING.md).
+2. **For large ports:** giving windows to Firefox, which already loads and draws pages without one, or VLC without Qt, or the libraries below GTK. The small libraries in C, what the kernel lacked, C++ with its library, FFmpeg, TLS, Rust, SpiderMonkey, NSPR and NSS are done. The way from there to VLC, GIMP and Firefox is in [docs/PORTING.md](docs/PORTING.md).
 3. **Signed packages**, now that the code for signatures is there. And style sheets in the Web Viewer, without which much of the web looks plain.
 4. **Several cores inside the kernel:** programs run on all cores, but the kernel on one at a time. Locks of its own for memory, files and the network would let programs that call the kernel often run faster.
 5. **Notebooks:** an interpreter for ACPI's byte code to read the battery.

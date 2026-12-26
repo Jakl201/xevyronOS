@@ -1,5 +1,5 @@
 """Tests of accounts, permissions, login, services and what else belongs to a system with several users."""
-import re, time
+import os, re, subprocess, sys, time
 from testkit import *
 
 ANNA = dict(name='anna', full='Anna Admin', uid=1000, password='geheim 1'); BEN = dict(name='ben', full='Ben Benutzer', uid=1001, password='kennwort', admin=False)
@@ -90,6 +90,26 @@ def users_update(t):
     v.key('tab', 'tab'); v.type('neues wort'); v.key('tab'); v.type('neues wort\n'); m = v.expect(r'desktop: (\d+)x(\d+), ready', 25); v.pos = 0; login(v, 'ada', 'neues wort'); sh = v.sh; t.ok('the name was known already', 'Ada Lovelace' in sh('user'), sh('user'))
     t.eq('the files belong to the account', (sh('cat /home/letter.txt; cat /users/ada/Pictures/a.txt'), sh('ls -l /home').count(' ada ') >= 2), ('Grüße\na', True)); t.ok('settings too', 'theme=light' in sh('cat /home/.config/xevyron.conf'), sh('cat /home/.config/xevyron.conf'))
     v.send('shutdown\n'); v.wait_exit(15); v = t.vm(image=img, snapshot=False, cmdline='nogui'); login(v, 'ada', 'neues wort'); t.eq('and after a restart', v.sh('cat /home/letter.txt'), 'Grüße\n')
+
+@group(120)
+def users_larger(t):
+    """The disk image of somebody who uses the system gets a larger volume: every file is still there and belongs to the same person, and there is room."""
+    import mkimage, novafs, random; r = random.Random(5); img = own_image('grow', (ANNA, BEN)); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off)
+    mine = {'users/anna/Documents/%s' % n: r.randbytes(s) for n, s in (('empty', 0), ('one', 1), ('direct', 48 << 10), ('table', 4 << 20), ('tables', 9 << 20))}; mine['users/ben/geheim.txt'] = b'nur fuer Ben'; mine['etc/issue-of-mine'] = b'kept\n'
+    for p, d in mine.items(): fs.write(p, d); i = fs.find(p); i.uid, i.gid, i.mode, i.mtime, i.ctime = 1001 if '/ben/' in p else 1000, 100, novafs.MODE | (0o600 if '/ben/' in p else 0o640), 1700000000, 1600000000; fs.put(i)
+    fs.remove('etc/issue-of-mine'); del mine['etc/issue-of-mine']; fs.close(); f.close(); build_ = lambda im: mkimage.build(build.OUT, build.OUT + '/loader.efi', build.OUT + '/kernel.elf', build.OUT + '/root', image=im)
+    def every(im): import hashlib; x = novafs.view(im); r = {p: (i.type, i.uid, i.gid, i.mode, i.mtime, hashlib.md5(x.read(i)).hexdigest() if i.type == novafs.FILE else '') for p, _ in x.walk() for i in [x.find(p)]}; x.f.close(); return r
+    before = every(img); kept = img[:-4] + '-before-1024MB.img'
+    try:
+        build_(img); after = every(img); own = lambda e: {p: x for p, x in e.items() if p.startswith('users/')}; t.eq('all files, their owners, rights and times', own(after), own(before)); t.eq('and nothing of the system is missing', set(before) - set(after), set()); f, _, size = novafs.open_image(img); f.close(); t.eq('the volume has the new size', size, 1024 << 20)
+        t.eq('the old image is still there, unchanged', every(kept), before); build_(img); f, _, size = novafs.open_image(img); f.close(); t.eq('building again changes neither size nor files', (size, own(every(img))), (1024 << 20, own(before)))
+        v = t.vm(image=img, cmdline='nogui', snapshot=False); login(v, 'anna', 'geheim 1'); t.ok('the system knows of it', '1.0 GB' in v.sh('df') or '1024' in v.sh('df') or re.search(r'10\d\d(\.\d)? MB', v.sh('df')), v.sh('df'))
+        t.eq('more than the old volume could hold', v.sh('cd /home/Documents; cat' + ' tables' * 45 + ' > /home/large && ls -l /home/large && sync', 90).count(str(45 * (9 << 20))), 1); t.ok('what belongs to Ben is still closed to Anna', 'nur fuer' not in v.sh('cat /users/ben/geheim.txt'), ''); v.send('shutdown\n'); t.ok('shut down', v.wait_exit(20)); v.close()
+        fs = novafs.view(img); t.eq('the volume is sound', fs.check(), []); t.eq('and the files are the same after all that', {p: fs.read(fs.find(p)) == d for p, d in mine.items()}, dict.fromkeys(mine, True)); fs.f.close()
+    finally:
+        if os.path.exists(kept): os.remove(kept)
+    other = TMP + '/other.img'; open(other, 'wb').write(b'something else' * 1000); r_ = subprocess.run([sys.executable, '-c', 'import sys; sys.path[:0] = %r; import mkimage, build; mkimage.build(build.OUT, build.OUT + "/loader.efi", build.OUT + "/kernel.elf", build.OUT + "/root", image=%r)' % ([ROOT, ROOT + '/tools'], other)], cwd=ROOT, capture_output=True, text=True)
+    t.ok('a file that is no image is never replaced', r_.returncode and 'not a disk image' in r_.stderr and open(other, 'rb').read() == b'something else' * 1000, r_.stderr[-500:])
 
 @group(130)
 def users_installed(t):

@@ -64,7 +64,7 @@ class Program(Machine):
     def __init__(s, seed=1):
         s.lib = ctypes.CDLL(library('program', s.SOURCES, ('tools/hwmodel/program.c',), ('-DXEV_USER', '-DXEV_MODEL', '-g0', '-Dmain=program_main', '-fsanitize=local-bounds', '-fsanitize-trap=local-bounds', '-fsanitize-coverage=trace-pc'), (('user', 'lib'), ('user', 'apps', 'installer')), 'x86_64-pc-windows-cygnus'))
         s.bugs = []; s.lines = []; s.now_ = ctypes.c_uint64(0); s.keep = []; s.rng = random.Random(seed); s.edge = Edge(); s.play = None; L = s.lib; u64, v = ctypes.c_uint64, ctypes.c_void_p
-        s.sizes = list((u64 * 7).in_dll(L, 'shim_sizes')); assert s.sizes[:2] == [ctypes.sizeof(Drive), ctypes.sizeof(Job)], s.sizes; names = 'open close read write seek stat fstat readdir clock random hwinfo disk'.split()
+        s.sizes = list((u64 * 7).in_dll(L, 'shim_sizes')); assert s.sizes[:2] == [ctypes.sizeof(Drive), ctypes.sizeof(Job)], s.sizes; assert s.sizes[2] == struct.calcsize('<QQQqqIIIIII'); names = 'open close read write seek stat fstat readdir clock random hwinfo disk'.split()
         s.calls = dict(zip((ctypes.c_uint32 * len(names)).in_dll(L, 'shim_calls'), [(n, getattr(s, 'sys_' + n)) for n in names])); s.ways = (ctypes.c_ubyte * 65536).in_dll(L, 'shim_ways')
         L.shim_setup.argtypes = [v]; L.shim_look.argtypes = [v, ctypes.c_int]; L.shim_say.argtypes = [v, ctypes.c_int, v, u64]; L.shim_install.argtypes = [v]; L.shim_load.argtypes = [v, ctypes.c_int]
         L.shim_setup(s.table(((ctypes.c_int64,) + (u64,) * 6, s.call), ((v, u64), s.take), ((None, v), s.give), ((u64, v), lambda p: s.edge.used[p][0]), ((None,), lambda: s.play()))); s.fresh()
@@ -127,12 +127,12 @@ class Program(Machine):
         if not f or how: s.bad('a strange seek'); return -EINVAL
         if at < 0 or f['kind'] == 'disk' and at > f['disk'].size: s.bad('a place that does not exist: %x' % at); return -EINVAL
         f['pos'] = at; return at
-    def info(s, p, f): ino = abs(hash(p)) & 0xFFFFFFFF; return struct.pack('<QQQqqIIII', ino, len(f[0]) if f else 0, 0, f[1] if f else 1000, f[1] if f else 1000, 1 if f else 2, 1, 0, 0)
+    def info(s, p, f): ino = abs(hash(p)) & 0xFFFFFFFF; return struct.pack('<QQQqqIIIIII', ino, len(f[0]) if f else 0, 0, f[1] if f else 1000, f[1] if f else 1000, 1 if f else 2, 1, 0, 0, 0, 0)
     def sys_stat(s, p, out, _):
         p = s.text(p).rstrip('/'); f = s.files.get(p, -1) if p else None
         if f == -1: return -ENOENT
         ctypes.memmove(out, s.info(p, f), s.sizes[2]); return 0
-    def sys_fstat(s, fd, out, _): f = s.file(fd, 'bytes'); d = b'' if not f or f['path'].startswith('/dev/') else f['data']; ctypes.memmove(out, struct.pack('<QQQqqIIII', 1, len(d), 0, 0, 0, 1 if d else 3, 1, 0, 0), s.sizes[2]); return 0
+    def sys_fstat(s, fd, out, _): f = s.file(fd, 'bytes'); d = b'' if not f or f['path'].startswith('/dev/') else f['data']; ctypes.memmove(out, struct.pack('<QQQqqIIIIII', 1, len(d), 0, 0, 0, 1 if d else 3, 1, 0, 0, 0, 0), s.sizes[2]); return 0
     def sys_readdir(s, fd, out, _):
         f = s.file(fd, 'dir')
         if not f: return -EBADF

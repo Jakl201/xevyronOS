@@ -107,6 +107,9 @@ struct percpu {                                 /* reachable through GS while in
     u8 *ist;
     struct tss tss;
     u64 gdt[7];
+    volatile bool looking;                      /* it has no work, but looks for some without being woken */
+    bool short_rest;                            /* the last time there was some very soon */
+    u64 rest_since;
 };
 extern struct percpu *cpus[MAX_CPUS];
 extern int cpus_online;

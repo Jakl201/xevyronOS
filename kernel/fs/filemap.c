@@ -68,6 +68,45 @@ void filemap_put(struct filemap *m) {
     fs_unlock(fs);
 }
 
+/* ---- large programs ----
+ * They are shown from the file, page by page, instead of being read as a whole: two that run at the same time share what they do not change, and a start takes no longer than what
+ * it uses. While one runs nobody can write into its file. The last few stay here afterwards, because a program is often started again. Those have no other reference, nothing in them is dirty, and
+ * all their memory can be had back at any moment. */
+static struct filemap *kept[4]; /* the oldest one first */
+void program_put(struct filemap *m) {
+    struct inode *i = m->inode;
+    struct filemap *out = m;
+    size_t k = 0;
+    i->running--;
+    while (k < ARRAY_LEN(kept) && kept[k] != m) k++;
+    if (k < ARRAY_LEN(kept) || (!i->fs->ops->page && !i->fs->gone && i->nlink && pmm_free_bytes() > pmm_total() / 4)) {
+        if (k == ARRAY_LEN(kept)) out = kept[k = 0]; /* our reference is that of the list now */
+        for (; k + 1 < ARRAY_LEN(kept); k++) kept[k] = kept[k + 1];
+        kept[k] = m;
+    }
+    if (out) filemap_put(out);
+}
+void program_tidy(void) {
+    for (size_t k = 0; k < ARRAY_LEN(kept); k++) {
+        struct filemap *m = kept[k];
+        if (m && (!m->inode->nlink || m->inode->writers)) { kept[k] = NULL; filemap_put(m); }
+    }
+}
+static u64 only_kept(bool free) {
+    u64 n = 0;
+    for (size_t k = 0; k < ARRAY_LEN(kept); k++) {
+        struct filemap *m = kept[k];
+        for (size_t c = 0; m && m->refs == 1 && c < m->nchunks; c++) for (int p = 0; m->chunks[c] && p < 512; p++) {
+            if (!m->chunks[c][p] || m->chunks[c][p] & FP_DIRTY) continue;
+            n++;
+            if (free) { pmm_free(m->chunks[c][p] & PTE_ADDR); m->chunks[c][p] = 0; }
+        }
+    }
+    return n;
+}
+bool program_shrink(void) { return only_kept(true); }
+u64 program_kept(void) { return only_kept(false) * PAGE_SIZE; }
+
 int filemap_page(struct filemap *m, u64 n, phys_t *out) {
     struct inode *i = m->inode;
     struct fs *fs = i->fs;

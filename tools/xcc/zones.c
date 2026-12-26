@@ -28,7 +28,7 @@ static const struct { const char *tz; time_t at; int before, after; const char *
     {"AAA0BBB,59/0,300/0", 1709164800, 0, 3600, "AAA", "BBB"},
     {"AAA0BBB,59/0,300/0", 1740787200, 0, 3600, "AAA", "BBB"},
     {":CET-1CEST,M3.5.0,M10.5.0/3", 2531955600, 3600, 7200, "CET", "CEST"},
-    {"CET", 1774746000, 3600, 7200, "CET", "CET"}};
+    {"CET", 1774746000, 3600, 7200, "CET", "CEST"}};
 static void t_zones(void) {
     char b[200];
     for (int i = 0; i < (int)(sizeof zones / sizeof *zones); i++) for (int k = 0; k < 2; k++) {
@@ -44,6 +44,11 @@ static void t_zones(void) {
         check(mktime(&c) == t, b, __LINE__);
         strftime(b, sizeof b, "%Z", &m);
         check(!strcmp(b, k ? zones[i].is : zones[i].was), b, __LINE__);
+        CHECK(!strcmp(m.tm_zone, b));
+        if (zones[i].before != zones[i].after) { /* tzset() names both halves of the year, in whatever half it is called */
+            const char *summer = zones[i].before > zones[i].after ? zones[i].was : zones[i].is, *winter = zones[i].before > zones[i].after ? zones[i].is : zones[i].was;
+            CHECK(daylight == 1 && timezone == -(zones[i].before < zones[i].after ? zones[i].before : zones[i].after) && !strcmp(tzname[0], winter) && !strcmp(tzname[1], summer));
+        }
         c = m;
         check(timegm(&c) == t + off, zones[i].tz, __LINE__);
     }
@@ -51,6 +56,7 @@ static void t_zones(void) {
     for (int i = 0; i < (int)(sizeof none / sizeof *none); i++) { setenv("TZ", none[i], 1); time_t t = 1790000000; check(localtime(&t)->tm_gmtoff == 0, none[i], __LINE__); }
     static char own[] = "TZ=XYZ-3:30";
     putenv(own); time_t t = 0; CHECK(localtime(&t)->tm_gmtoff == 12600 && localtime(&t)->tm_min == 30);
+    tzset(); CHECK(!daylight && timezone == -12600 && !strcmp(tzname[0], "XYZ") && !strcmp(tzname[1], "XYZ")); setenv("TZ", "UTC0", 1); tzset(); CHECK(!daylight && !timezone && !strcmp(tzname[0], "UTC") && !strcmp(gmtime(&t)->tm_zone, "UTC"));
     unsetenv("TZ");
 }
 static void t_bessel(void) {

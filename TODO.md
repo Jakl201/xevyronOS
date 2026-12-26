@@ -9,6 +9,8 @@
 - [ ] Keep the order and places of the windows when the desktop restarts (applications reconnect, positions are not remembered)
 - [ ] Finder: leave out programs in `/apps` that are not meant to be opened by hand
 - [ ] Shell: `read`, `if`, `for`
+- [ ] Keep the registers of AVX (XSAVE), so that programs may use it
+- [ ] Time to live, type of service and multicast for sockets
 - [ ] Reassemble fragmented IP packets
 - [ ] IPv6
 
@@ -26,7 +28,7 @@
 - The installer needs a whole drive of 1 GB or more. It cannot share a drive with another system, change the size of partitions, or install on USB drives. There is no way to uninstall Xevyron OS except by using the drive for something else.
 - Computers have to start through UEFI, with Secure Boot switched off. There is no start through an old BIOS.
 - A battery is recognised by its entry in the ACPI tables. Its charge is not read, because this needs an interpreter for ACPI's byte code. The menu bar says so.
-- Tested only in QEMU 11 on Windows, with WHPX and with full emulation. No start on a physical computer has been reported yet.
+- Tested only in QEMU 11 on Windows, with WHPX (on processors from Intel and AMD) and with full emulation. No start on a physical computer has been reported yet.
 
 **Security**
 - Files on the drive are not encrypted. Whoever takes the drive out can read them.
@@ -40,7 +42,7 @@
 
 **Files**
 - The journal protects metadata. After a power cut, a file changed in the last two seconds without `sync` can contain old data.
-- A volume holds at most 32,768 files, on a drive of any size. The disk image for QEMU and the RAM disk of the live system have 256 MB. The size is set in `tools/mkimage.py`.
+- A volume holds at most 32,768 files, on a drive of any size. The disk image for QEMU has 1 GB (`ROOT_MB` in `tools/mkimage.py`), the RAM disk of the live system 256 MB, which is too small for Firefox.
 - Consistency is checked by the host tool only; there is no repair program inside Xevyron OS.
 
 **Desktop**
@@ -54,8 +56,10 @@
 - `xcc`: C only, C++ needs `tools/xevcc.py` on another computer; no inline assembly, variable-length arrays, `<stdatomic.h>`, `_Complex` or thread-local variables. Hardly any optimisation. It stops at the first mistake.
 - libjpeg-turbo runs without its parts in assembly, so photos take several times longer to unpack than on other systems. Its second interface, TurboJPEG, is not included.
 - A program that `xcc` links contains the libraries it calls as a whole: about 0.25 MB more for libpng, 0.8 MB for pictures of all kinds, 0.9 MB for FreeType. With `tools/xevcc.py` it is only what is used.
-- C library: no `fork`, no signals from other programs, no links, no `mkfifo`, no shared libraries, IPv4 only. `long double` has 64 bits. Times of files are kept in seconds, on sticks with FAT in steps of two seconds.
+- C library: no `fork`, no signals from other programs, no links, no `mkfifo`, no shared libraries, IPv4 only. At most 2,048 threads in one program. `long double` has 64 bits. Times of files are kept in seconds, on sticks with FAT in steps of two seconds.
 - C++: no `import std`, no time zones, no parallel algorithms, no exceptions through functions of the C library. See [docs/PORTING.md](docs/PORTING.md#c).
+- Rust: only on another computer, with `tools/xevrust.py` and one certain nightly version. What is refused is in [docs/PORTING.md](docs/PORTING.md#rust).
+- `/tmp` lies in memory, and a file there ends at 1 GB. On the drive it is a little more than 4 GB.
 - Local sockets: `SOCK_DGRAM` only in pairs. All together can hold an eighth of the memory and 8,192 descriptors that nobody has received yet; one program can use that up for the others until it ends.
 - Files in memory: a change made through `mmap` reaches the drive after a few seconds, with `msync` or when the last mapping ends. If the drive is full or gone at that moment, only `msync` tells.
 - Lua: `^C` ends it, because programs cannot catch it. Modules in C cannot be loaded; there are no shared libraries. The official test suite of Lua has not been run.
@@ -64,7 +68,8 @@
 - Time zones: no database of places; `TZ=Europe/Berlin` counts as UTC.
 - Freedoom: keyboard only, no mouse. Phase 1 is included; other WAD files can be opened, but only a map of its own was tested. No game over the network.
 - Packages are not compressed and not signed.
-- VLC, GIMP and Firefox do not run, see [docs/PORTING.md](docs/PORTING.md).
+- VLC, GIMP and Firefox do not run, see [docs/PORTING.md](docs/PORTING.md). Of Firefox there are the engine for scripts, SpiderMonkey, the layer NSPR and NSS; they have to be built from Mozilla's source. Firefox itself loads pages and draws them into a picture (`--screenshot`), but it has no windows yet and cannot be used as a browser. It has no sound, no H.264, no WebGL, no printing, no sandbox, and its typefaces have no serifs, no emoji and only Latin letters and symbols; Greek, Cyrillic, Arabic and Chinese appear as boxes. In QEMU many small writes to a drive cost much time in the kernel, because each command asks the controller some ten times; Firefox shows this at its first start. SpiderMonkey uses no AVX. NSPR has no `PR_LoadLibrary`, no `PR_SuspendAll`, no IPv6 and no options for the time to live, the type of service, multicast and the size of segments.
+- Large programs on sticks are read as a whole at the start; only those on the drive and in `/tmp` are shown page by page.
 
 **Tests**
 - The drivers for drives have never run on a physical computer. SATA and NVMe were tested in QEMU and, much more strictly, with models written from the specifications. QEMU has no VMD controller: there a separate PCI bus takes its place, and the controller itself exists only as a model. Driver and models may share a misunderstanding.

@@ -58,7 +58,7 @@ static bool sound_dead;                 /* no device, or it is refused */
 static int device = -1;
 static bool sung;                       /* since the last jump there was sound, so the clock follows it */
 static double sung_to;                  /* the time in the file of the last sample that was handed over */
-static double base_t; static int64_t base_at; /* the clock without sound: this time in the file was at this time of the computer */
+static double base_t; static int64_t base_at; /* this time in the file was at this time of the computer: the clock without sound, and the limit of the one with it */
 static double loud = .8;
 static char trouble[200];
 static struct line lines[TEXTS];
@@ -77,7 +77,11 @@ static void wait_ms(int ms) { /* with the lock: until something changes, but not
 static double unheard(void) { if (device < 0) return 0; int n = 0; return !ioctl(device, SNDCTL_DSP_GETODELAY, &n) && n > 0 ? (double)n / (4 * RATE) : 0; }
 static bool by_sound(void) { return info.sound && !sound_dead && !audio_done; }
 static double clock_now(void) {
-    if (by_sound()) return sung ? sung_to - unheard() : wanted;
+    if (by_sound() && !sung) return wanted;
+    if (by_sound()) { /* a device takes its first pieces all at once and is ahead of what can be heard. This is caught up slowly, so that no picture is left out */
+        double t = sung_to - unheard(), most = base_t + (double)(ticks() - base_at) / 1e9 * 1.01;
+        return playing && t > most ? most : t;
+    }
     return playing ? base_t + (double)(ticks() - base_at) / 1e9 : base_t;
 }
 static void clock_set(double t) { base_t = t; base_at = ticks(); }
@@ -277,7 +281,7 @@ static bool sing(int16_t (*s)[2], int n, uint32_t mine) {
         if (device < 0) device = open("/dev/audio", O_WRONLY);
         ssize_t e = device < 0 ? -1 : write(device, out, (size_t)have * 4); /* does not wait: there is room for three times as much */
         if (e < 0) { sound_gone(errno); have = 0; break; }
-        if (!sung) { sung = true; sung_to = wanted; }
+        if (!sung) { sung = true; sung_to = wanted; clock_set(wanted); }
         sung_to += (double)have / RATE;
         have = 0;
     }
@@ -331,7 +335,7 @@ static void *play_sound(void *x) {
             if (n <= 0) continue;
             if (f->best_effort_timestamp != AV_NOPTS_VALUE) {
                 double t = (double)f->best_effort_timestamp * av_q2d(fmt->streams[as]->time_base) - begin - (double)delay / RATE, gap = t - at;
-                if (gap > 30) { pthread_mutex_lock(&lock); if (mine == serial && !sound_dead) { sung = true; sung_to = t; } pthread_mutex_unlock(&lock); at = t; } /* the time stamps jump, not the sound */
+                if (gap > 30) { pthread_mutex_lock(&lock); if (mine == serial && !sound_dead) { sung = true; sung_to = t; clock_set(t); } pthread_mutex_unlock(&lock); at = t; } /* the time stamps jump, not the sound */
                 else if (gap > .04) { go = silence(gap, mine); at = t; }
                 else if (gap < -.04 && gap > -30) skip = (int)(-gap * RATE); /* before the place that was asked for, or twice */
             }

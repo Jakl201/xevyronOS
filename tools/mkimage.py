@@ -1,9 +1,9 @@
 """Assemble the bootable disk image: GPT, FAT32 EFI system partition, NovaFS root partition."""
-import hashlib, binascii, os, struct, time, uuid
+import hashlib, binascii, os, struct, sys, time, uuid
 import novafs
 
 SEC = 512; MB = 1024*1024
-ESP_MB, ROOT_MB = 40, 256
+ESP_MB, ROOT_MB = 40, 1024 # Firefox alone wants several hundred. Images for tests are smaller, see test_image() in build.py
 FOLDERS = 'bin', 'apps', 'etc', 'home', 'users', 'root', 'sys', 'tmp', 'dev', 'run'
 SETUID = 'bin/sudo', 'bin/passwd' # they run as the system, whoever starts them, and check for themselves what that person may do
 MANIFEST = 'sys/manifest'       # the files that were installed, with their checksums
@@ -97,19 +97,49 @@ def host_clock():
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\TimeZoneInformation') as k: return 'utc' if winreg.QueryValueEx(k, 'RealTimeIsUniversal')[0] else 'local'
     except OSError: return 'local'
 
-def build(out, efi, kern, root, fresh=False, image=None, conf=None, people=({},)):
-    """conf: settings for a new image, instead of those of this computer."""
+def empty(image, mb):
+    """A file with its two partitions, nothing in them yet"""
+    esp0, root0 = 2048, 2048 + ESP_MB*2048; sectors = root0 + mb*2048 + 2048
+    with open(image, 'wb') as f:
+        f.truncate(sectors*SEC)
+        gpt(f, sectors, [(ESP_GUID, 'EFI', esp0, root0-1), (XEV_GUID, 'Xevyron OS', root0, root0 + mb*2048 - 1)])
+
+def grow(image, mb):
+    """The same files in a larger volume, with their owners, rights and times. They are the user's: the old image stays beside the new one, which takes its place only after every file has been compared. -> where the old one is"""
+    part, kept = image + '.part', '%s-before-%dMB%s' % (os.path.splitext(image)[0], mb, os.path.splitext(image)[1]); old = novafs.view(image); bad = old.check()
+    if bad: sys.exit('error: the volume in %s is damaged, so it is not enlarged: %s' % (image, '; '.join(bad[:3])))
+    if os.path.exists(kept): sys.exit('error: %s is in the way; it is an older image of yours. Move it to another place first.' % kept)
+    empty(part, mb)
+    with open(part, 'r+b') as f:
+        with open(image, 'rb') as g: g.seek(2048*SEC); f.seek(2048*SEC); f.write(g.read(ESP_MB*MB))
+        fs = novafs.NovaFS(f, (2048 + ESP_MB*2048)*SEC, mb*MB, fmt=True); every = [('', novafs.DIR)] + list(old.walk())
+        for p, t in every[1:]:
+            if t == novafs.DIR: fs.mkdir(p)
+            else: fs.write(p, old.read(old.find(p)))
+        for p, _ in every: # afterwards, because a new file changes the time of its folder
+            a, b = old.find(p), fs.find(p); b.uid, b.gid, b.mode, b.mtime, b.ctime = a.uid, a.gid, a.mode, a.mtime, a.ctime; fs.put(b)
+        fs.close()
+    new = novafs.view(part); same = lambda i, j: (i.type, i.uid, i.gid, i.mode, i.mtime, i.ctime) == (j.type, j.uid, j.gid, j.mode, j.mtime, j.ctime)
+    bad = new.check() or [p for p, t in every if not same(old.find(p), new.find(p)) or t == novafs.FILE and old.read(old.find(p)) != new.read(new.find(p))] or sorted({p for p, _ in every[1:]} ^ {p for p, _ in new.walk()})
+    old.f.close(); new.f.close()
+    if bad: sys.exit('error: the larger image is not the same as the old one, which stays in use: %s' % '; '.join(bad[:3]))
+    os.rename(image, kept); os.replace(part, image); return kept
+
+def build(out, efi, kern, root, fresh=False, image=None, conf=None, people=({},), mb=ROOT_MB):
+    """conf: settings for a new image, instead of those of this computer. mb: the size of the volume; an older, smaller one grows, a larger one stays as it is."""
     image = image or os.path.join(out, 'xevyron.img'); read = lambda p: open(p, 'rb').read()
-    esp0, root0 = 2048, 2048 + ESP_MB*2048; sectors = root0 + ROOT_MB*2048 + 2048
-    new = fresh or not os.path.exists(image) or os.path.getsize(image) != sectors*SEC
-    if new:
-        with open(image, 'wb') as f:
-            f.truncate(sectors*SEC)
-            gpt(f, sectors, [(ESP_GUID, 'EFI', esp0, root0-1), (XEV_GUID, 'Xevyron OS', root0, root0 + ROOT_MB*2048 - 1)])
+    esp0, root0 = 2048, 2048 + ESP_MB*2048; new = fresh or not os.path.exists(image)
+    if new: empty(image, mb)
+    else:
+        try: f, at, size = novafs.open_image(image); f.close()
+        except (ValueError, struct.error): at = 0
+        if at != root0*SEC: sys.exit('error: %s is not a disk image of Xevyron OS. Move it away, or let "python build.py --fresh" replace it.' % image)
+        if size < mb*MB: print('image: grown from %d to %d MB, with all files; the old one stays at %s' % (size // MB, mb, grow(image, mb)))
+        else: mb = size // MB
     with open(image, 'r+b') as f:
         cfg = read('boot/boot.cfg')
         f.seek(esp0*SEC); f.write(fat32(ESP_MB*MB, {'/EFI/BOOT/BOOTX64.EFI': read(efi), '/XEVYRON/KERNEL.ELF': stripped(kern), '/XEVYRON/BOOT.CFG': cfg}))
-        fs = novafs.NovaFS(f, root0*SEC, ROOT_MB*MB, fmt=new); n = 0
+        fs = novafs.NovaFS(f, root0*SEC, mb*MB, fmt=new); n = 0
         old = fs.find(MANIFEST); mine = {}
         before = {} if new else dict(l.rsplit(' ', 1) for l in fs.read(old).decode().split('\n') if l) if old else LEGACY
         for d in FOLDERS: fs.mkdir(d)

@@ -332,6 +332,7 @@ struct type *type_name(void) { struct spec sp = {0}; struct type *y = specifiers
 
 /* ---- values that are known already ---- */
 bool is_constant(struct node *n) {
+    stack_check(n->at);
     typed(n);
     switch (n->kind) {
     case N_NUM: case N_FNUM: return true;
@@ -343,6 +344,7 @@ bool is_constant(struct node *n) {
     return false;
 }
 double eval_float(struct node *n) {
+    stack_check(n->at);
     typed(n);
     if (is_int(n->ty) || n->ty->kind == Y_PTR) return n->ty->uns ? (double)(u64)eval(n, NULL) : (double)eval(n, NULL);
     double v;
@@ -377,6 +379,7 @@ static i64 place(struct node *n, struct obj **base) { /* the address of somethin
     fail_at(n->at, "this address is not known when it is compiled");
 }
 i64 eval(struct node *n, struct obj **base) { /* base: the value may be the address of something that lies somewhere */
+    stack_check(n->at);
     typed(n);
     bool u = n->a && n->a->ty && n->a->ty->uns;
     i64 a, b;
@@ -681,6 +684,7 @@ static struct node *cast_(void) {
 }
 static struct node *unary(void) {
     struct token *at = t;
+    stack_check(at);
     struct node *n;
     if (take('+')) { n = mk(N_NEG, at, mk(N_NEG, at, cast_(), NULL), NULL); return n; }
     if (take('-')) {
@@ -766,6 +770,7 @@ static struct node *body(void) { return statement(); }
 static struct node *jump_to(int l, struct token *at) { struct node *n = mk(N_GOTO, at, NULL, NULL); n->l_here = l; return n; }
 static struct node *statement(void) {
     struct token *at = t;
+    stack_check(at);
     struct node *n;
     if (is('{')) return block();
     if (take(';')) return mk(N_NOP, at, NULL, NULL);

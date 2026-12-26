@@ -136,14 +136,14 @@ static int ip_tx(u32 src, u32 dst, u8 proto, u8 *frame, size_t payload) {
 
 /* ---- sockets ---- */
 enum tcp_state { CLOSED, LISTEN, SYN_SENT, SYN_RCVD, ESTABLISHED, FIN_WAIT1, FIN_WAIT2, CLOSING, TIME_WAIT, CLOSE_WAIT, LAST_ACK };
-#define BUF 65536           /* send and receive buffer size (power of two) */
+#define BUF SOCK_ROOM       /* send and receive buffer size (power of two) */
 #define MAX_OOO 32
 
 struct sock {
     struct sock *next;
     int type, err;
     bool open;              /* still referenced by a file */
-    u32 lip, rip;
+    u32 lip, rip;           /* lip: 0 = whatever address the computer has */
     u16 lport, rport;
     struct waitq q;
     struct pkt *rx, **rxt;  /* datagram queue */
@@ -158,7 +158,7 @@ struct sock {
     u64 srtt, rttvar, rto, timer, rtt_start, probe;
     u32 rtt_seq;
     int retries;
-    bool fin_queued, peer_fin;
+    bool fin_queued, peer_fin, rd_shut;
     struct pkt *ooo;        /* sorted; pkt.ip holds the sequence number */
     u32 nooo;
     struct sock *parent, *accept_next;
@@ -171,12 +171,12 @@ static bool seq_le(u32 a, u32 b) { return (i32)(a - b) <= 0; }
 
 static void sock_wake(struct sock *s) { wq_wake_all(&s->q); poll_notify(); }
 
-static bool port_used(int type, u16 port) {
-    for (struct sock *s = socks; s; s = s->next) if (s->type == type && s->lport == port && !s->parent && s->st != TIME_WAIT) return true;
+static bool port_used(int type, u16 port, bool reuse) { /* reuse: only by those who wait for somebody there */
+    for (struct sock *s = socks; s; s = s->next) if (s->type == type && s->lport == port && !s->parent && s->st != TIME_WAIT && !(reuse && s->st > LISTEN)) return true;
     return false;
 }
 static u16 ephemeral(int type) {
-    for (;;) { u16 p = (u16)(49152 + random_u64() % 16384); if (!port_used(type, p)) return p; }
+    for (;;) { u16 p = (u16)(49152 + random_u64() % 16384); if (!port_used(type, p, false)) return p; }
 }
 static struct sock *sock_new(int type) {
     struct sock *s = kzalloc(sizeof *s);
@@ -320,7 +320,7 @@ static void udp_rx(u32 src, u32 dst, const u8 *p, size_t n) {
     if (u->csum && l4_csum(src, dst, 17, p, n)) return;
     if (bs16(u->dport) == 68) { dhcp_rx(p + 8, n - 8); return; }
     for (struct sock *s = socks; s; s = s->next)
-        if (s->type == SOCK_DGRAM && s->lport == bs16(u->dport) && (!s->rip || (s->rip == src && s->rport == bs16(u->sport)))) {
+        if (s->type == SOCK_DGRAM && s->lport == bs16(u->dport) && (!s->lip || s->lip == dst) && (!s->rip || (s->rip == src && s->rport == bs16(u->sport)))) {
             dgram_deliver(s, src, bs16(u->sport), p + 8, n - 8);
             return;
         }
@@ -485,7 +485,7 @@ static void tcp_rx(u32 src, u32 dst, const u8 *p, size_t n) {
     struct sock *s = NULL, *l = NULL;
     for (struct sock *k = socks; k; k = k->next) {
         if (k->type != SOCK_STREAM || k->lport != dp || k->st == CLOSED) continue;
-        if (k->st == LISTEN) l = k;
+        if (k->st == LISTEN) { if (!k->lip || k->lip == dst) l = k; }
         else if (k->rip == src && k->rport == sp) { s = k; break; }
     }
     u32 peer_mss = 536;
@@ -719,26 +719,33 @@ int net_info(struct netinfo *o) {
 }
 
 /* ---- socket API ---- */
-static ssize_t so_read(struct file *f, void *buf, size_t n) {
+static ssize_t tcp_read(struct file *f, void *buf, size_t n, bool peek) {
     struct sock *s = f->priv;
-    if (s->type != SOCK_STREAM) return sock_recvfrom(f, buf, n, NULL, FOREVER);
+    u64 until = file_until(f, f->wait_in);
     int e;
     while (!s->rlen) {
         if (s->err) { e = s->err; return e; }
-        if (s->peer_fin || s->st == CLOSED || s->st == LISTEN) return s->st == LISTEN ? -EINVAL : 0;
-        if (f->flags & O_NONBLOCK) return -EAGAIN;
-        if ((e = wq_wait(&s->q, FOREVER))) return e;
+        if (s->peer_fin || s->rd_shut || s->st == CLOSED || s->st == LISTEN) return s->st == LISTEN ? -EINVAL : 0;
+        if ((e = wait_until(&s->q, until))) return e;
     }
     n = MIN(n, s->rlen);
+    u32 at = s->rstart;
     for (size_t i = 0; i < n;) {
-        size_t c = MIN(n - i, BUF - s->rstart);
-        memcpy((u8 *)buf + i, s->rbuf + s->rstart, c);
-        s->rstart = (s->rstart + (u32)c) & (BUF - 1);
+        size_t c = MIN(n - i, BUF - at);
+        memcpy((u8 *)buf + i, s->rbuf + at, c);
+        at = (at + (u32)c) & (BUF - 1);
         i += c;
     }
+    if (peek) return (ssize_t)n;
+    s->rstart = at;
     s->rlen -= (u32)n;
     if (s->adv < BUF / 2 && BUF - s->rlen >= BUF / 2 && s->st >= ESTABLISHED && s->st <= FIN_WAIT2) tcp_ctl(s, s->nxt, F_ACK); /* window reopened */
     return (ssize_t)n;
+}
+static ssize_t so_read(struct file *f, void *buf, size_t n) {
+    struct sock *s = f->priv;
+    if (s->type != SOCK_STREAM) return sock_recvfrom(f, buf, n, NULL, FOREVER, false);
+    return tcp_read(f, buf, n, false);
 }
 static ssize_t so_write(struct file *f, const void *buf, size_t n) {
     struct sock *s = f->priv;
@@ -747,13 +754,14 @@ static ssize_t so_write(struct file *f, const void *buf, size_t n) {
         return s->rip ? sock_sendto(f, buf, n, &a) : -ENOTCONN;
     }
     size_t done = 0;
+    u64 until = file_until(f, f->wait_out);
+    if (s->st == SYN_SENT) return -EAGAIN; /* the connection is still being made */
     while (done < n) {
         if (s->err) return s->err;
         if ((s->st != ESTABLISHED && s->st != CLOSE_WAIT) || s->fin_queued) return -EPIPE;
         u32 c = (u32)MIN(n - done, BUF - s->slen);
         if (!c) {
-            if (f->flags & O_NONBLOCK) break;
-            int e = wq_wait(&s->q, FOREVER);
+            int e = wait_until(&s->q, until);
             if (e) return done ? (ssize_t)done : e;
             continue;
         }
@@ -773,7 +781,7 @@ static int so_poll(struct file *f) {
     struct sock *s = f->priv;
     if (s->type != SOCK_STREAM) return (s->rx || s->err ? POLLIN : 0) | POLLOUT;
     if (s->st == LISTEN) return s->accept_q ? POLLIN : 0;
-    int r = (s->rlen || s->peer_fin || s->err || s->st == CLOSED ? POLLIN : 0);
+    int r = (s->rlen || s->peer_fin || s->rd_shut || s->err || s->st == CLOSED ? POLLIN : 0);
     if ((s->st == ESTABLISHED || s->st == CLOSE_WAIT) && s->slen < BUF) r |= POLLOUT;
     if (s->err) r |= POLLERR;
     if (s->st == CLOSED) r |= POLLHUP;
@@ -788,13 +796,18 @@ static void so_release(struct file *f) {
             if (c->parent == s) { c->parent = NULL; if (c->st != CLOSED) { tcp_ctl(c, c->nxt, F_RST | F_ACK); c->st = CLOSED; } }
         s->st = CLOSED;
     } else if (s->st == ESTABLISHED || s->st == CLOSE_WAIT) {
-        if (s->rlen) { tcp_ctl(s, s->nxt, F_RST | F_ACK); s->st = CLOSED; }
+        if (s->rlen || f->linger == 1) { tcp_ctl(s, s->nxt, F_RST | F_ACK); s->st = CLOSED; }
         else { s->fin_queued = true; tcp_output(s); }
     } else if (s->st == FIN_WAIT2) s->timer = now_ns() + 30000000000ull;
     else if (s->st == SYN_SENT || s->st == SYN_RCVD) s->st = CLOSED;
     net_wake(); /* the worker frees closed sockets */
 }
-static const struct file_ops sock_ops = {so_read, so_write, so_poll, so_release};
+static i64 so_ready(struct file *f) {
+    struct sock *s = f->priv;
+    if (s->type != SOCK_STREAM) return s->rx ? s->rx->len : 0; /* of the next message */
+    return s->st == LISTEN ? -EINVAL : (i64)s->rlen;
+}
+static const struct file_ops sock_ops = {so_read, so_write, so_poll, so_release, .ready = so_ready};
 
 int sock_create(int type, struct file **out) {
     if (type < SOCK_STREAM || type > SOCK_ICMP) return -EINVAL;
@@ -808,21 +821,26 @@ int sock_create(int type, struct file **out) {
 int sock_bind(struct file *f, const struct sockaddr *a) {
     struct sock *s = f->priv;
     if (s->type == SOCK_ICMP || s->lport) return -EINVAL;
-    if (a->port && port_used(s->type, a->port)) return -EADDRINUSE;
+    if (a->ip && a->ip >> 24 != 127 && a->ip != my_ip && a->ip != 0xFFFFFFFF) return -EADDRNOTAVAIL;
+    if (a->port && port_used(s->type, a->port, f->options & SOCK_REUSE)) return -EADDRINUSE;
+    s->lip = a->ip == 0xFFFFFFFF ? 0 : a->ip;
     s->lport = a->port ? a->port : ephemeral(s->type);
     return 0;
 }
+static u32 whom(const struct sockaddr *a) { return a->ip ? a->ip : 0x7F000001; } /* no address: this computer, as elsewhere */
 int sock_connect(struct file *f, const struct sockaddr *a) {
     struct sock *s = f->priv;
-    if (!a->ip || (!a->port && s->type != SOCK_ICMP)) return -EINVAL;
-    if (s->type != SOCK_STREAM) { if (!s->lport) s->lport = ephemeral(s->type); s->rip = a->ip; s->rport = a->port; return 0; }
+    u32 ip = whom(a);
+    if (!a->port && s->type != SOCK_ICMP) return -EINVAL;
+    if (s->type != SOCK_STREAM) { if (!s->lport) s->lport = ephemeral(s->type); s->rip = ip; s->rport = a->port; return 0; }
+    if (s->st == SYN_SENT) return -EALREADY;
     if (s->st != CLOSED || s->sbuf) return -EISCONN;
-    bool lo = a->ip >> 24 == 127;
+    bool lo = ip >> 24 == 127;
     if (!lo && !my_ip) return -ENETUNREACH;
     if (!tcp_buffers(s)) return -ENOMEM;
     if (!s->lport) s->lport = ephemeral(s->type);
-    s->lip = lo ? a->ip : my_ip;
-    s->rip = a->ip;
+    s->lip = lo ? ip : my_ip;
+    s->rip = ip;
     s->rport = a->port;
     s->st = SYN_SENT;
     s->rtt_start = now_ns();
@@ -830,7 +848,8 @@ int sock_connect(struct file *f, const struct sockaddr *a) {
     s->max_sent = s->nxt;
     s->timer = now_ns() + s->rto;
     net_wake();
-    while (s->st == SYN_SENT) { int e = wq_wait(&s->q, FOREVER); if (e) return e; }
+    if (f->flags & O_NONBLOCK) return -EINPROGRESS; /* POLLOUT when it is there, SOCK_ERROR says whether it has worked */
+    while (s->st == SYN_SENT) { int e = wait_until(&s->q, file_until(f, f->wait_out)); if (e) return e == -EAGAIN ? -EINPROGRESS : e; }
     return s->err ? s->err : s->st == CLOSED ? -ECONNREFUSED : 0;
 }
 int sock_listen(struct file *f, int backlog) {
@@ -843,9 +862,9 @@ int sock_listen(struct file *f, int backlog) {
 int sock_accept(struct file *f, struct file **out, struct sockaddr *peer) {
     struct sock *s = f->priv;
     if (s->type != SOCK_STREAM || s->st != LISTEN) return -EINVAL;
+    u64 until = file_until(f, f->wait_in);
     while (!s->accept_q) {
-        if (f->flags & O_NONBLOCK) return -EAGAIN;
-        int e = wq_wait(&s->q, FOREVER);
+        int e = wait_until(&s->q, until);
         if (e) return e;
     }
     struct sock *c = s->accept_q;
@@ -857,22 +876,36 @@ int sock_accept(struct file *f, struct file **out, struct sockaddr *peer) {
     *peer = (struct sockaddr){c->rip, c->rport, 0};
     return 0;
 }
-int sock_shutdown(struct file *f) {
+int sock_shutdown(struct file *f, int how) {
     struct sock *s = f->priv;
-    if (s->type != SOCK_STREAM || (s->st != ESTABLISHED && s->st != CLOSE_WAIT)) return -ENOTCONN;
-    s->fin_queued = true;
-    tcp_output(s);
+    if (s->type != SOCK_STREAM || s->st < ESTABLISHED) return -ENOTCONN;
+    if (how & 1) { s->rd_shut = true; sock_wake(s); }
+    if (how & 2 && (s->st == ESTABLISHED || s->st == CLOSE_WAIT)) { s->fin_queued = true; tcp_output(s); sock_wake(s); }
     return 0;
 }
+void sock_linger(struct file *f) {
+    struct sock *s = f->type == FT_SOCK ? f->priv : NULL;
+    u64 until = now_ns() + (f->linger - 1) * 1000000000ull;
+    if (!s || s->type != SOCK_STREAM || s->rlen || sock_shutdown(f, 2)) return; /* with something that was never read it ends at once anyway */
+    while (s->slen && s->st != CLOSED && !wait_until(&s->q, until));
+}
+int sock_name(struct file *f, bool peer, struct sockaddr *a) {
+    struct sock *s = f->priv;
+    if (peer && (!s->rip || (s->type == SOCK_STREAM && s->st < ESTABLISHED))) return -ENOTCONN;
+    *a = peer ? (struct sockaddr){s->rip, s->rport, 0} : (struct sockaddr){s->lip || !s->rip ? s->lip : s->rip >> 24 == 127 ? s->rip : my_ip, s->lport, 0};
+    return 0;
+}
+int sock_error(struct file *f) { struct sock *s = f->priv; int e = s->err; s->err = 0; return e; }
+int sock_kind(struct file *f) { return ((struct sock *)f->priv)->type; }
 ssize_t sock_sendto(struct file *f, const void *b, size_t n, const struct sockaddr *a) {
     struct sock *s = f->priv;
     if (s->type == SOCK_STREAM) return so_write(f, b, n);
-    u32 src = a->ip >> 24 == 127 ? a->ip : my_ip;
-    if (!src && a->ip != 0xFFFFFFFF) return -ENETUNREACH;
+    u32 to = whom(a), src = to >> 24 == 127 ? to : s->lip ? s->lip : my_ip;
+    if (!src && to != 0xFFFFFFFF) return -ENETUNREACH;
     int e;
     if (s->type == SOCK_DGRAM) {
         if (!s->lport) s->lport = ephemeral(SOCK_DGRAM);
-        e = udp_tx(src, a->ip, s->lport, a->port, b, n);
+        e = udp_tx(src, to, s->lport, a->port, b, n);
     } else { /* ICMP echo; the address port carries the sequence number */
         if (n > MTU - 28) return -EMSGSIZE;
         u8 *k = kmalloc(42 + n);
@@ -881,27 +914,28 @@ ssize_t sock_sendto(struct file *f, const void *b, size_t n, const struct sockad
         *c = (struct icmp){8, 0, 0, bs16(s->lport), bs16(a->port)};
         memcpy(c + 1, b, n);
         c->csum = bs16(fold(sum(c, 8 + n, 0)));
-        e = ip_tx(src, a->ip, 1, k, 8 + n);
+        e = ip_tx(src, to, 1, k, 8 + n);
         kfree(k);
     }
     return e ? e : (ssize_t)n;
 }
-ssize_t sock_recvfrom(struct file *f, void *b, size_t n, struct sockaddr *a, u64 timeout) {
+ssize_t sock_recvfrom(struct file *f, void *b, size_t n, struct sockaddr *a, u64 timeout, bool peek) {
     struct sock *s = f->priv;
-    if (s->type == SOCK_STREAM) { if (a) *a = (struct sockaddr){s->rip, s->rport, 0}; return so_read(f, b, n); }
-    u64 deadline = timeout == FOREVER ? FOREVER : now_ns() + timeout;
+    if (s->type == SOCK_STREAM) { if (a) *a = (struct sockaddr){s->rip, s->rport, 0}; return tcp_read(f, b, n, peek); }
+    u64 deadline = timeout == FOREVER ? file_until(f, f->wait_in) : now_ns() + timeout;
     int e;
     while (!s->rx) {
         if (s->err) { e = s->err; s->err = 0; return e; }
-        if ((e = wq_wait(&s->q, deadline))) return e;
+        if ((e = timeout == FOREVER ? wait_until(&s->q, deadline) : wq_wait(&s->q, deadline))) return e;
     }
     struct pkt *p = s->rx;
-    s->rx = p->next;
-    if (!s->rx) s->rxt = &s->rx;
-    s->rxn--;
     n = MIN(n, p->len);
     memcpy(b, p->data, n);
     if (a) *a = (struct sockaddr){p->ip, p->port, 0};
+    if (peek) return (ssize_t)n;
+    s->rx = p->next;
+    if (!s->rx) s->rxt = &s->rx;
+    s->rxn--;
     kfree(p);
     return (ssize_t)n;
 }

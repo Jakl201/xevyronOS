@@ -10,8 +10,6 @@ static int next_pid = 1;
 extern struct thread *uthread_create(struct proc *p, void (*fn)(void *), void *arg);
 extern void thread_interrupt(struct thread *t);
 
-#define USER_STACK_SIZE (1024 * 1024)
-
 struct proc *proc_find(int pid) {
     for (struct proc *p = proc_list; p; p = p->next) if (p->pid == pid) return p;
     return NULL;
@@ -107,21 +105,23 @@ int proc_spawn(const char *path, char *const argv[], int argc, int envc, const s
     u8 *image;
     size_t size;
     struct owner own;
+    struct filemap *map;
     if (parent && parent->cred.uid && parent->limit[LIMIT_PROCESSES] && owned_by(parent->cred.ruid) >= parent->limit[LIMIT_PROCESSES]) return -EAGAIN;
-    int e = vfs_program(path, &image, &size, &own);
+    int e = vfs_program(path, &image, &size, &own, &map);
     if (e) return e;
     struct proc *p = kzalloc(sizeof *p);
     if (p) p->vm = vmspace_create();
-    if (!p || !p->vm) { kfree(p); kfree(image); return -ENOMEM; }
+    if (!p || !p->vm) { if (map) program_put(map); kfree(p); kfree(image); return -ENOMEM; }
+    p->vm->program = map;
     u64 entry = 0, sp = 0;
-    e = elf_load(p->vm, image, size, &entry);
+    e = elf_load(p->vm, image, size, &entry, map);
     kfree(image);
     if (!e && !(sp = setup_stack(p->vm, argv, argc, envc))) e = -ENOMEM;
     if (e) goto fail;
 
     const char *base = strrchr(path, '/');
     strlcpy(p->name, base ? base + 1 : path, sizeof p->name);
-    strlcpy(p->cwd, parent ? parent->cwd : "/", sizeof p->cwd);
+    strlcpy(p->cwd, o && o->flags & SPAWN_FOLDER ? o->folder : parent ? parent->cwd : "/", sizeof p->cwd);
     p->start_ns = now_ns();
     credentials(p, parent, o, &own, path);
     if (parent && o && o->flags & SPAWN_TRACE) { p->tracer = parent; p->stop_asked = true; }
@@ -132,10 +132,15 @@ int proc_spawn(const char *path, char *const argv[], int argc, int envc, const s
         int fd = o->fds[i];
         if (fd >= 0 && fd < MAX_FDS && parent->fds[fd]) p->fds[i] = file_get(parent->fds[fd]);
     }
+    bool keep = parent && o && o->flags & SPAWN_KEEP;
+    u64 without[MAX_FDS / 64] = {0};
     for (u64 i = 0; parent && o && i < o->nmore; i++) { /* the numbers were checked */
-        struct file *f = parent->fds[o->more[i].from], **to = &p->fds[o->more[i].to];
-        if (f && !*to) *to = file_get(f);
+        int from = o->more[i].from, to = o->more[i].to;
+        if (from < 0) { without[to / 64] |= 1ull << to % 64; continue; }
+        if (parent->fds[from] && !p->fds[to]) { p->fds[to] = file_get(parent->fds[from]); if (keep) p->keep[to / 64] |= 1ull << to % 64; }
     }
+    for (int i = 3; keep && i < MAX_FDS; i++)
+        if (parent->fds[i] && !p->fds[i] && parent->keep[i / 64] & ~without[i / 64] & 1ull << i % 64) { p->fds[i] = file_get(parent->fds[i]); p->keep[i / 64] |= 1ull << i % 64; }
     p->detached = !parent || (o && (o->flags & SPAWN_DETACH));
     p->parent = p->detached ? NULL : parent;
     p->next = proc_list;
@@ -146,13 +151,14 @@ int proc_spawn(const char *path, char *const argv[], int argc, int envc, const s
     return pid;
 fail:
     vmspace_destroy(p->vm);
+    if (map) program_put(map);
     kfree(p);
     return e;
 }
 
 int proc_thread_create(u64 entry, u64 arg, u64 stack) {
     struct proc *p = current->proc;
-    if (entry >= USER_TOP || stack >= USER_TOP || p->nthreads >= 256) return -EINVAL;
+    if (entry >= USER_TOP || stack >= USER_TOP || p->nthreads >= 2048) return -EINVAL;
     struct thread *t = add_thread(p, entry, arg, (stack & ~15ull) - 8); /* as after a call: compilers rely on that */
     if (!t) return -ENOMEM;
     int tid = t->tid;
@@ -232,8 +238,20 @@ static i64 debug_memory(int pid, u64 addr, u64 buf, u64 size, bool write) {
     while ((u64)done < size) {
         u64 va = addr + (u64)done, n = MIN(size - (u64)done, PAGE_SIZE - (va & PAGE_MASK)), pte;
         if (va < addr || va >= USER_TOP) break;
+        struct vma *v = vm_sealed(p->vm, va);
+        if (v && !vmm_lookup(p->vm->pml4, va) && !filemap_there(v->map, v->page + (va - v->start) / PAGE_SIZE)) { /* of a large program, and never used so far */
+            struct filemap *m = v->map;
+            phys_t there;
+            m->refs++;
+            int e = filemap_page(m, v->page + (va - v->start) / PAGE_SIZE, &there);
+            filemap_put(m);
+            if (e || !(p = proc_find(pid)) || p->tracer != current->proc || p->zombie || !p->vm || !p->stopped) break;
+        }
         if (!(pte = vmm_lookup(p->vm->pml4, va)) && (!vm_fault(p->vm, va, 4) || !(pte = vmm_lookup(p->vm->pml4, va)))) break;
-        if (!vm_is_private(p->vm, va) && !(pte & PTE_OWN)) break;
+        if (!vm_is_private(p->vm, va) && !(pte & PTE_OWN)) {
+            if (!vm_sealed(p->vm, va)) break;
+            if (write) { if (!vm_own(p->vm, va)) break; pte = vmm_lookup(p->vm->pml4, va); }
+        }
         u8 *m = (u8 *)phys_to_virt(pte & PTE_ADDR) + (va & PAGE_MASK);
         if (write) memcpy(m, k + done, n); else memcpy(k + done, m, n);
         done += (i64)n;
@@ -284,11 +302,45 @@ i64 debug_call(int op, int pid, u64 addr, u64 buf, u64 size) {
         r->rax = d.rax; r->rbx = d.rbx; r->rcx = d.rcx; r->rdx = d.rdx; r->rsi = d.rsi; r->rdi = d.rdi; r->rbp = d.rbp; r->rsp = d.rsp;
         r->r8 = d.r8; r->r9 = d.r9; r->r10 = d.r10; r->r11 = d.r11; r->r12 = d.r12; r->r13 = d.r13; r->r14 = d.r14; r->r15 = d.r15;
         r->rip = d.rip;
-        r->rflags = (r->rflags & ~0xCD5ull) | (d.rflags & 0xCD5); /* only the results of calculations */
+        r->rflags = (r->rflags & ~0xCD5ull) | (d.rflags & 0xCD5); /* as RESULT_FLAGS below */
         return 0;
     }
     }
     return -EINVAL;
+}
+
+/* ---- faults that a program handles itself ---- */
+#define RESULT_FLAGS 0xCD5ull /* only the results of calculations */
+bool fault_deliver(struct regs *r, u64 addr) {
+    struct thread *t = current;
+    if (!t->proc->on_fault || t->proc->killed) return false;
+    struct faultframe f = {{r->rax, r->rbx, r->rcx, r->rdx, r->rsi, r->rdi, r->rbp, r->rsp, r->r8, r->r9, r->r10, r->r11, r->r12, r->r13, r->r14, r->r15, r->rip, r->rflags}, r->vec, r->err, addr, r->vec == 14 && vm_range_ok(t->proc->vm, addr, 1, 0)};
+    u64 sp = r->rsp - 128; /* compilers use that much below the stack pointer without saying so */
+    if (t->fstack_size && (r->rsp <= t->fstack || r->rsp > t->fstack + t->fstack_size)) sp = t->fstack + t->fstack_size;
+    sp = (sp - sizeof f) & ~15ull;
+    if (copy_to_user((void *)sp, &f, sizeof f)) return false;
+    r->rip = t->proc->on_fault;
+    r->rdi = r->rsp = sp;
+    r->rflags &= ~0x500ull; /* neither backwards nor step by step */
+    return true;
+}
+i64 fault_call(struct regs *r, int op, u64 a, u64 b) {
+    struct faultframe f;
+    if (op == FAULT_HANDLER) { if (a >= USER_TOP) return -EINVAL; current->proc->on_fault = a; return 0; }
+    if (op == FAULT_STACK) {
+        if (b && (a >= USER_TOP || b > USER_TOP - a || b < 2048)) return -EINVAL;
+        current->fstack = a;
+        current->fstack_size = b;
+        return 0;
+    }
+    if (op != FAULT_RETURN) return -EINVAL;
+    if (copy_from_user(&f, (void *)a, sizeof f)) return -EFAULT;
+    if (f.r.rip >= USER_TOP || f.r.rsp >= USER_TOP) return -EINVAL;
+    r->rbx = f.r.rbx; r->rcx = f.r.rcx; r->rdx = f.r.rdx; r->rsi = f.r.rsi; r->rdi = f.r.rdi; r->rbp = f.r.rbp; r->rsp = f.r.rsp; r->r8 = f.r.r8; r->r9 = f.r.r9; r->r10 = f.r.r10; r->r11 = f.r.r11;
+    r->r12 = f.r.r12; r->r13 = f.r.r13; r->r14 = f.r.r14; r->r15 = f.r.r15; r->rip = f.r.rip;
+    r->rflags = (r->rflags & ~RESULT_FLAGS) | (f.r.rflags & RESULT_FLAGS);
+    r->vec = VEC_RESTORED; /* the quick way back from a system call would lose rcx and r11 */
+    return (i64)f.r.rax;
 }
 
 /* ---- programs that have crashed ---- */
@@ -339,10 +391,11 @@ void proc_thread_gone(struct thread *t) {
 
     sti();
     p->killed = true;
-    for (int i = 0; i < MAX_FDS; i++) if (p->fds[i]) { file_put(p->fds[i]); p->fds[i] = NULL; }
+    for (int i = 0; i < MAX_FDS; i++) if (p->fds[i]) { file_ranges_end(p->fds[i], p); file_put(p->fds[i]); p->fds[i] = NULL; }
     port_proc_exit(p->pid);
     shm_proc_exit(p->pid);
     vm_unmap(p->vm, USER_BASE, USER_TOP - USER_BASE); /* here, because what was changed in files is written now, and that takes its time */
+    if (p->vm->program) { program_put(p->vm->program); p->vm->program = NULL; }
     for (struct proc *c = proc_list, *n; c; c = n) { /* orphans reap themselves */
         n = c->next;
         if (c->tracer == p) { c->tracer = NULL; kill_locked(c, 137); } /* what it has debugged is full of its breakpoints */
@@ -408,7 +461,7 @@ int proc_list_info(struct procinfo *out, int max) {
     return n;
 }
 
-/* Futexes: one global queue, matched on (process, address). */
+/* Futexes: one global queue, matched on what the address stands for, so that processes can wait for each other in memory they share. */
 static struct waitq futex_q;
 
 int futex_wait(u64 uaddr, u32 val, u64 timeout) {
@@ -418,19 +471,20 @@ int futex_wait(u64 uaddr, u32 val, u64 timeout) {
     int r = copy_from_user(&cur, (void *)uaddr, 4);
     if (!r && cur != val) r = -EAGAIN;
     if (!r) {
-        current->futex = uaddr;
-        while (current->futex && !r) r = wq_wait(&futex_q, deadline);
-        current->futex = 0;
+        current->futex_in = vm_what(current->proc->vm, uaddr, &current->futex);
+        while (current->futex_in && !r) r = wq_wait(&futex_q, deadline);
+        current->futex_in = NULL;
     }
     irq_restore(f);
     return r;
 }
 int futex_wake(u64 uaddr, int n) {
     int woken = 0;
-    u64 f = irq_save();
+    u64 f = irq_save(), at;
+    const void *in = vm_what(current->proc->vm, uaddr, &at);
     for (struct thread *t = futex_q.head, *next; t && woken < n; t = next) { /* nobody else: who is awake for a moment for nothing would miss the next call */
         next = t->qnext;
-        if (t->futex == uaddr && t->proc == current->proc) { t->futex = 0; woken++; wq_wake_thread(&futex_q, t); }
+        if (t->futex_in == in && t->futex == at) { t->futex_in = NULL; woken++; wq_wake_thread(&futex_q, t); }
     }
     irq_restore(f);
     return woken;

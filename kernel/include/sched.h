@@ -52,11 +52,13 @@ struct thread {
     struct thread *snext;       /* sleep list link */
     struct thread *pnext;       /* threads of the same process */
     struct proc *proc;          /* NULL for kernel threads */
+    const void *futex_in;       /* what it waits for: a place in something, see vm_what(). NULL: it has been woken */
     u64 futex;
     u64 cpu_ns, last_in, slept_at;
     const char *name;
     u64 uentry, uarg, ustack;
     u64 fsbase;                 /* where its thread-local variables are */
+    u64 fstack, fstack_size;    /* where its handler for faults runs, size 0: on the stack it has */
     struct regs *uregs;         /* while it is stopped */
     bool step;
     bool trusted;               /* for a moment it does something for the system, whoever has called it */
@@ -94,6 +96,7 @@ struct proc {
     struct thread *threads;
     int nthreads;
     struct file *fds[MAX_FDS];
+    u64 keep[MAX_FDS / 64];     /* one bit each: FD_KEEP */
     char cwd[PATH_MAX];
     bool killed, zombie, detached;
     int exit_code;
@@ -105,6 +108,9 @@ struct proc {
     u64 limit[LIMIT_COUNT];
     bool stopped, stop_asked;   /* no thread goes back to its program; it should become so */
     struct waitq resume;
+    int waits_for;              /* the process whose lock on a part of a file it wants, 0: none */
+    u32 nranges;                /* locks on parts of files that it has */
+    u64 on_fault;               /* the function that wants to know about faults, 0: none */
     struct proc *tracer;
     struct dbgevent event;      /* kind 0: nothing new */
     struct waitq event_wait;
@@ -116,6 +122,10 @@ bool proc_may_control(const struct proc *p);    /* the current one may end, stop
 int  proc_signal(int pid, int how);
 void proc_stop_here(struct regs *r, u32 kind, int vec, u64 addr);
 i64  debug_call(int op, int pid, u64 addr, u64 buf, u64 size);
+bool fault_deliver(struct regs *r, u64 addr);   /* the program handles it itself */
+i64  fault_call(struct regs *r, int op, u64 a, u64 b);
+#define VEC_SYSCALL 0x100
+#define VEC_RESTORED 0x101                      /* a system call that has replaced all registers */
 void crash_record(const struct regs *r, u64 addr);
 i64  crash_list(u64 after, u64 buf, u64 max);
 
@@ -133,4 +143,5 @@ int  futex_wait(u64 uaddr, u32 val, u64 timeout_ns);
 int  futex_wake(u64 uaddr, int n);
 
 NORETURN void enter_user(struct regs *frame);
-int  elf_load(struct vmspace *vm, const u8 *image, size_t size, u64 *entry);
+int  elf_load(struct vmspace *vm, const u8 *image, size_t size, u64 *entry, struct filemap *map); /* with map, image is only the first page */
+bool elf_mappable(const u8 *page, size_t size);
