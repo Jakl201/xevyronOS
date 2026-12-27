@@ -41,7 +41,7 @@
 | Large programs, shown from their file | `large_program` |
 | SpiderMonkey, where it has been built | `scripts`, `scripts_jit`, `scripts_language` |
 | NSPR and NSS, where they have been built | `nspr`, `nss` |
-| Firefox without a window, operated in the desktop, what is heard of it, and films with H.264, where it has been built | `firefox`, `firefox_windows`, `firefox_sound`, `firefox_films` |
+| Firefox without a window, operated in the desktop, what is heard of it, films with H.264, and its package with limited rights, where it has been built | `firefox`, `firefox_windows`, `firefox_sound`, `firefox_films`, `firefox_package` |
 | Windows for programs that draw themselves, and the program that asks for a file | `drawn_windows`, `choosing_files` |
 | Faults that were fixed stay fixed | `old_faults` |
 
@@ -50,7 +50,7 @@
 In this order, because each step makes the later ones safer or possible:
 
 1. **Real hardware:** reports from physical computers come first. Then more network adapters (Intel I225, Realtek), and an installation that leaves other systems on the drive alone.
-2. **For large ports:** a package with limited rights for Firefox, which opens its windows since 0.18, plays sound since 0.19 and H.264 since 0.20, or VLC without Qt, or the libraries below GTK. The small libraries in C, what the kernel lacked, C++ with its library, FFmpeg, TLS, Rust, SpiderMonkey, NSPR and NSS are done. The way from there to VLC, GIMP and Firefox is in [docs/PORTING.md](docs/PORTING.md).
+2. **For large ports:** typefaces for more writing systems, which Firefox (here Vulpes, a package with a sandbox since 0.21) needs most, or VLC without Qt, or the libraries below GTK. The small libraries in C, what the kernel lacked, C++ with its library, FFmpeg, TLS, Rust, SpiderMonkey, NSPR and NSS are done. The way from there to VLC, GIMP and Firefox is in [docs/PORTING.md](docs/PORTING.md).
 3. **Signed packages**, now that the code for signatures is there. And style sheets in the Web Viewer, without which much of the web looks plain.
 4. **Several cores inside the kernel:** programs run on all cores, but the kernel on one at a time. Locks of its own for memory, files and the network would let programs that call the kernel often run faster.
 5. **Notebooks:** an interpreter for ACPI's byte code to read the battery.

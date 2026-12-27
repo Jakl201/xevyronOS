@@ -88,7 +88,8 @@ static void credentials(struct proc *p, const struct proc *parent, const struct 
         p->cred.caps = o->caps;
         strlcpy(p->cred.home, o->home ? o->home : "", sizeof p->cred.home);
     }
-    if (o->deny & DENY_FILES && !(p->cred.deny & DENY_FILES)) {
+    u32 deny = o->deny | (o->deny & DENY_OUTSIDE ? DENY_FILES : 0);
+    if (deny & DENY_FILES && !(p->cred.deny & DENY_FILES)) {
         bool home = !strncmp(path, "/home/", 6);
         strlcpy(p->confine, o->confine ? o->confine : "", sizeof p->confine);
         snprintf(p->ground, sizeof p->ground, "%s%s", home ? p->cred.home : "", home ? path + 5 : path);
@@ -97,7 +98,7 @@ static void credentials(struct proc *p, const struct proc *parent, const struct 
         home = !strncmp(g, "/home/", 6);
         snprintf(p->granted, sizeof p->granted, "%s%s", home ? p->cred.home : "", home ? g + 5 : g);
     }
-    p->cred.deny |= o->deny;
+    p->cred.deny |= deny;
     if (file->mode & S_SETUID && !p->cred.deny && !(o->flags & SPAWN_TRACE)) p->cred.uid = file->uid;
 }
 
@@ -178,7 +179,7 @@ static void kill_locked(struct proc *p, int code) {
     for (struct thread *t = p->threads; t; t = t->pnext) thread_interrupt(t);
     wq_wake_all(&p->event_wait);
 }
-bool proc_may_control(const struct proc *p) { return is_system() || (current->proc->cred.ruid == p->cred.ruid && !current->proc->cred.deny); }
+bool proc_may_control(const struct proc *p) { return is_system() || (current->proc->cred.ruid == p->cred.ruid && (!current->proc->cred.deny || p->parent == current->proc)); } /* what it has started itself is denied the same, and cannot have become anybody else */
 
 /* ---- stopping and debugging ---- */
 static void resume(struct proc *p) { p->stopped = p->stop_asked = false; wq_wake_all(&p->resume); }
@@ -457,6 +458,7 @@ int proc_list_info(struct procinfo *out, int max) {
             if (t->state == T_RUNNING) { i->state = PROC_RUNNING; i->cpu_ns += now_ns() - t->last_in; }
             else if (t->state == T_READY && i->state != PROC_RUNNING) i->state = PROC_READY;
         strlcpy(i->name, p->name, sizeof i->name);
+        i->deny = (u16)p->cred.deny;
     }
     return n;
 }

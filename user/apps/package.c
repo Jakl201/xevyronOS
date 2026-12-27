@@ -72,6 +72,10 @@ int main(int argc, char **argv) {
     if (argc < 2) die("usage: package FILE.xvapp");
     strlcpy(file, argv[1], sizeof file);
     if (!(bad = xapp_open(file, &x))) update = app_find(x.app.id) != NULL; else a.h = 210;
+    int rights = 0;
+    u32 right;
+    for (int i = 0; !bad && app_permission_text(i, &right); i++) rights += !(x.app.deny & right);
+    if (rights > 4) a.h += 24 * (rights - 4) + 10; /* the list needs the room */
     u32 size;
     const u8 *d = bad || !strncmp(x.app.look, "tile:", 5) ? NULL : xapp_data(&x, x.app.look, &size);
     struct canvas c;

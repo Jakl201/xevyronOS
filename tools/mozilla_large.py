@@ -11,26 +11,28 @@ Mozilla's own reader for moz.build is used (python/mozbuild in the sources); onl
   python tools/mozilla_large.py build               compile what has changed and link the program, firefox/large/dist/bin/firefox. The first time takes long
        --no-rust     the packages in Rust stay as they are
        --only-link   everything stays as it is and is only linked again, with the library of the system as it is now
-  python tools/mozilla_large.py pack                put its pages, scripts, settings and texts beside it, firefox/large/dist/firefox: this folder is what one would install
+  python tools/mozilla_large.py pack                put its pages, scripts, settings and texts beside it, firefox/large/dist/firefox; and all of it as a package to install, firefox/large/dist/Vulpes.xvapp
 The report of check is in firefox/large/check.txt (for people) and check.json."""
-import collections, concurrent.futures, glob, json, os, pickle, re, shutil, subprocess, sys, time, types
+import collections, concurrent.futures, glob, io, json, os, pickle, re, shutil, subprocess, sys, time, types
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
-import build, mozilla as M, truefont, xevcc
+import build, mozilla as M, packages, truefont, xevcc
 SRC, OBJ = M.SRC, M.HOME + '/large'
+PORT = 'ports/vulpes'
 NSS, NSPR = M.HOME + '/nss', M.HOME + '/nspr' # both are built already, and count as libraries of the system here
 
 # --- the answers of configure ---------------------------------------------------------------------------------------------------------------------------------
+NAME = re.search(r'(?m)^name=(.*)$', open(PORT + '/app.conf', encoding='utf-8').read())[1].strip(); BRANDING = 'browser/branding/' + NAME.lower() # Mozilla does not allow a changed Firefox to be called Firefox. This is the only place that has to change for another name; the pictures are beside it
 version = M.VERSION['release']; NASM = ['-f', 'elf64', '-DPIC']
-ANSWERS = {**M.CONFIG, **dict(JS_STANDALONE=None, MOZ_BUILD_APP='browser', MOZ_APP_NAME='firefox', MOZ_APP_BASENAME='Firefox', MOZ_APP_DISPLAYNAME='Nightly', MOZ_APP_VERSION_DISPLAY=version, GRE_MILESTONE=version, MOZ_APP_UA_NAME='', MOZ_APP_ID='{ec8030f7-c20a-464f-9b0e-13a3a9e97384}',
-    MOZ_WIDGET_TOOLKIT='xevyron', MOZ_BRANDING_DIRECTORY='browser/branding/unofficial', MOZ_SYSTEM_NSS=True, MOZ_SYSTEM_NSPR=True, NSS_CFLAGS=['-I%s/dist/public/nss' % NSS], NSPR_CFLAGS=['-I%s/dist/include/nspr' % NSPR], NSS_LIBS=[], NSPR_LIBS=[], NSPR_INCLUDE_DIR=NSPR + '/dist/include/nspr', NSPR_LIB_DIR=NSPR,
+ANSWERS = {**M.CONFIG, **dict(JS_STANDALONE=None, MOZ_BUILD_APP='browser', MOZ_APP_NAME='firefox', MOZ_APP_BASENAME=NAME, MOZ_APP_DISPLAYNAME=NAME, MOZ_APP_VENDOR='Xevyron', MOZ_APP_REMOTINGNAME=NAME.lower(), MOZ_HAS_REMOTE=True, MOZ_APP_VERSION_DISPLAY=version, GRE_MILESTONE=version, MOZ_APP_UA_NAME='Firefox', MOZ_APP_ID='{ec8030f7-c20a-464f-9b0e-13a3a9e97384}',
+    MOZ_WIDGET_TOOLKIT='xevyron', MOZ_BRANDING_DIRECTORY=BRANDING, MOZ_SYSTEM_NSS=True, MOZ_SYSTEM_NSPR=True, NSS_CFLAGS=['-I%s/dist/public/nss' % NSS], NSPR_CFLAGS=['-I%s/dist/include/nspr' % NSPR], NSS_LIBS=[], NSPR_LIBS=[], NSPR_INCLUDE_DIR=NSPR + '/dist/include/nspr', NSPR_LIB_DIR=NSPR,
     MOZ_TREE_FREETYPE=True, MOZ_ENABLE_CAIRO_FT=True, CAIRO_FT_CFLAGS=[], MOZ_TREE_PIXMAN=True, MOZ_PLACES=True, MOZ_VPX=True, MOZ_FFMPEG=True, MOZ_SAMPLE_TYPE_FLOAT32=True, MOZ_USE_PTHREADS=True, MOZ_DEVTOOLS='all', MOZ_PREF_EXTENSIONS=True, MOZ_SELECTABLE_PROFILES=True, MOZ_DEDICATED_PROFILES=True, MOZ_BLOCK_PROFILE_DOWNGRADE=True, MOZ_UNIVERSALCHARDET=True, MOZ_PDF_PRINTING=True, MOZ_VORBIS=True, SKIA_INCLUDES=['/gfx/skia', '/gfx/skia/skia'], HTML_ACCEL_FLAGS=['-mavx', '-mbmi'], BROWSER_CHROME_URL='chrome://browser/content/browser.xhtml', MOZ_SERVICES_SYNC=True, MOZ_OPTIMIZE='1', MOZ_OPTIMIZE_FLAGS=[], MOZ_JS_OPTIMIZE_FLAGS=[],
     INTEL_ARCHITECTURE=True, HAVE_64BIT_BUILD=True, RELEASE_OR_BETA=True, MOZ_ESR=True, CROSS_COMPILE=True, ENABLE_UNIFIED_BUILD=True, SSE_FLAGS=['-msse', '-mfpmath=sse'], SSE2_FLAGS=['-msse2', '-mfpmath=sse'], SSSE3_FLAGS=['-mssse3'], SSE4_2_FLAGS=['-msse4.2'], MMX_FLAGS=['-mmmx'], AVX2_FLAGS=['-mavx2'], FMA_FLAGS=['-mfma'],
     TARGET_XPCOM_ABI='x86_64-gcc3', TARGET_KERNEL='Xevyron', HOST_CPU_ARCH='x86_64', DLL_PREFIX='lib', DLL_SUFFIX='.so', LIB_PREFIX='lib', LIB_SUFFIX='a', OMNIJAR_NAME='omni.ja', ACCEPTED_MAR_CHANNEL_IDS='', MOZ_UPDATE_CHANNEL='esr', MOZ_CHILD_PROCESS_NAME='plugin-container', MOZ_UI_LOCALE='en-US', L10NBASEDIR='',
     target='x86_64-unknown-xevyron', RUSTC_VERSION='nightly', MOZ_CONFIGURE_OPTIONS='', CC='clang', CXX='clang++', CC_BASE_FLAGS=[], CXX_BASE_FLAGS=[], CARGO='cargo', RUSTC='rustc', CBINDGEN='cbindgen', RUST_TARGET='x86_64-unknown-xevyron', PYTHON3=sys.executable.replace('\\', '/'), WEBIDL_ROOT=OBJ + '/dom/bindings', IPDL_ROOT=OBJ + '/ipc/ipdl', XPCOM_ROOT=OBJ + '/xpcom/components', OS_CPPFLAGS=[],
     MOZ_ICU_VERSION=re.search(r'U_ICU_VERSION_MAJOR_NUM (\d+)', open(SRC + '/intl/icu/source/common/unicode/uvernum.h', encoding='utf-8').read())[1], MOZ_DEBUG_DEFINES=['NDEBUG', 'TRIMMED'], WARNINGS_AS_ERRORS='', PREPROCESS_OPTION='-E -o ', BIN_SUFFIX='', BINDGEN_SYSTEM_FLAGS=['--target=x86_64-unknown-none-elf'] + [w.replace('\\', '/') for w in xevcc.FLAGS[2:] + xevcc.CXX_ONLY + M.CXX] + ['-x', 'c++', '-DTRACING=1', '-DIMPL_LIBXUL', '-DMOZILLA_INTERNAL_API', '-DRUST_BINDGEN'], VISIBILITY_FLAGS=[], MOZ_BUILD_NSPR=None, NASM='nasm', NASM_ASFLAGS=NASM, VPX_USE_NASM=True, FFVPX_USE_NASM=True, LIBJPEG_TURBO_USE_NASM=True, MOZ_DAV1D_ASM=True, FFVPX_ASFLAGS=['-f', 'elf64', '-D__x86_64__', '-DPIC', '-DELF', '-Pconfig_unix64.asm'], VPX_ASFLAGS=NASM, LIBJPEG_TURBO_SIMD_FLAGS=NASM + ['-DPIC', '-DELF', '-D__x86_64__'], ICONV_LIBS=[], MOZ_EME_MODULES=[], MOZ_GLEAN_EXTRA_METRICS_FILES=[], MOZ_GLEAN_EXTRA_PINGS_FILES=[], MOZ_GLEAN_EXTRA_TAGS_FILES=[], MOZ_TELEMETRY_EXTRA_HISTOGRAM_FILES=[], MOZ_TELEMETRY_EXTRA_SCALAR_FILES=[], MOZ_TELEMETRY_EXTRA_EVENT_FILES=[])}
 DEFINES = {k: v for k, v in M.DEFINES.items() if k not in ('JS_STANDALONE', 'JS_WITHOUT_NSPR', 'MOZ_BUILD_APP')}
-DEFINES.update({k: 1 for k in 'MOZ_FFMPEG MOZ_TREE_FREETYPE MOZ_TREE_PIXMAN MOZ_HAVE_FREETYPE2 HAVE_FT_LOAD_SFNT_TABLE HAVE_FT_GLYPHSLOT_EMBOLDEN MOZ_SAMPLE_TYPE_FLOAT32 MOZ_PDF_PRINTING MOZ_PLACES MOZ_LOGGING FORCE_PR_LOG HAVE_STATVFS HAVE_MEMFD_CREATE MOZ_SELECTABLE_PROFILES MOZ_DEDICATED_PROFILES MOZ_BLOCK_PROFILE_DOWNGRADE MOZ_WIDGET_XEVYRON SK_BUILD_FOR_UNIX EGL_NO_PLATFORM_SPECIFIC_TYPES'.split()})
-DEFINES.update(MOZ_BUILD_APP='browser', MOZ_DLL_PREFIX='"lib"', MOZ_DLL_SUFFIX='".so"', BROWSER_CHROME_URL='chrome://browser/content/browser.xhtml', BROWSER_CHROME_URL_QUOTED='"chrome://browser/content/browser.xhtml"', TARGET_XPCOM_ABI='"x86_64-gcc3"', MOZ_APP_UA_VERSION='"%s"' % version, MOZ_USER_DIR='".mozilla"', MOZ_DISTRIBUTION_ID='"org.mozilla"', FMT_API='', FMT_ENFORCE_COMPILE_STRING=1, FMT_USE_EXCEPTIONS=0, FMT_USE_LOCALE=0, FMT_USE_WRITE_CONSOLE=0)
+DEFINES.update({k: 1 for k in 'MOZ_HAS_REMOTE MOZ_FFMPEG MOZ_TREE_FREETYPE MOZ_TREE_PIXMAN MOZ_HAVE_FREETYPE2 HAVE_FT_LOAD_SFNT_TABLE HAVE_FT_GLYPHSLOT_EMBOLDEN MOZ_SAMPLE_TYPE_FLOAT32 MOZ_PDF_PRINTING MOZ_PLACES MOZ_LOGGING FORCE_PR_LOG HAVE_STATVFS HAVE_MEMFD_CREATE MOZ_SELECTABLE_PROFILES MOZ_DEDICATED_PROFILES MOZ_BLOCK_PROFILE_DOWNGRADE MOZ_WIDGET_XEVYRON SK_BUILD_FOR_UNIX EGL_NO_PLATFORM_SPECIFIC_TYPES'.split()})
+DEFINES.update(MOZ_BUILD_APP='browser', MOZ_DLL_PREFIX='"lib"', MOZ_DLL_SUFFIX='".so"', BROWSER_CHROME_URL='chrome://browser/content/browser.xhtml', BROWSER_CHROME_URL_QUOTED='"chrome://browser/content/browser.xhtml"', TARGET_XPCOM_ABI='"x86_64-gcc3"', MOZ_APP_UA_VERSION='"%s"' % version, MOZ_USER_DIR='".xevyron"', MOZ_DISTRIBUTION_ID='"org.xevyron"', FMT_API='', FMT_ENFORCE_COMPILE_STRING=1, FMT_USE_EXCEPTIONS=0, FMT_USE_LOCALE=0, FMT_USE_WRITE_CONSOLE=0)
 
 def substs(): return {k: '1' if v is True else v for k, v in ANSWERS.items() if v is not None and v is not False}
 def paths():
@@ -49,7 +51,7 @@ def paths():
 # --- describe -------------------------------------------------------------------------------------------------------------------------------------------------
 def describe():
     """-> what is left of the descriptions: plain lists, kept in described.pkl, so that the other steps need not read 3000 files again"""
-    sys.path[:0] = paths(); os.makedirs(OBJ + '/js/src', exist_ok=True)
+    branding(); sys.path[:0] = paths(); os.makedirs(OBJ + '/js/src', exist_ok=True)
     for at in '', '/js/src': M.write(OBJ + at + '/config.status', 'topsrcdir = %r\ntopobjdir = %r\nmozconfig = None\ndefines = %r\nsubsts = %r\n__all__ = ["topobjdir", "topsrcdir", "defines", "substs", "mozconfig"]\n' % (SRC, OBJ, DEFINES, substs()))
     import mozbuild.testing as lists # of tests, most of which are not unpacked
     lists.read_manifestparser_manifest = lists.read_reftest_manifest = lambda *_: None
@@ -296,6 +298,28 @@ def make(workers=0, with_rust=True, only_link=False):
         lib = ex.submit(rust, max(2, workers // 3), True) if with_rust else None; M.compile_all(OBJ, todo, workers - workers // 3 if with_rust else workers); lib = lib.result() if lib else RUST_LIBRARY
     print('compiled after %.0f s' % (time.time() - t), flush=True); link([o for _, o, _ in todo], lib)
 
+def branding():
+    """Mozilla's folder for programs that are not official, with our name and our pictures instead of its own"""
+    from PIL import Image; old = SRC + '/browser/branding/unofficial'; new = SRC + '/' + BRANDING; icon = Image.open(PORT + '/icon.png').convert('RGBA')
+    for r, _, names in os.walk(old):
+        for n in names:
+            at = os.path.relpath(os.path.join(r, n), old).replace('\\', '/'); to = new + '/' + at; os.makedirs(os.path.dirname(to), exist_ok=True)
+            if at.startswith(('msix/', 'stubinstaller/')) or n.endswith(('.icns', '.car', '.bmp', '.nsi')) or n in ('dsstore', 'background.png'): continue # for other systems
+            if n.endswith(('.png', '.ico')):
+                size = Image.open(os.path.join(r, n)).size; k = min(size); p = Image.new('RGBA', size); p.paste(icon.resize((k, k), Image.LANCZOS), ((size[0] - k) // 2, (size[1] - k) // 2)); data = io.BytesIO(); p.save(data, 'PNG' if n.endswith('.png') else 'ICO', **({} if n.endswith('.png') else {'sizes': [size]})); data = data.getvalue()
+            elif n == 'about-logo.svg': data = open(PORT + '/logo.svg', 'rb').read()
+            elif n.endswith('wordmark.svg'): data = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 372 99"><text x="186" y="76" text-anchor="middle" font-family="Xevyron Sans, sans-serif" font-weight="600" font-size="84" fill="context-fill #20123a">%s</text></svg>\n' % NAME).encode()
+            elif n == 'firefox-branding.js': data = open(PORT + '/prefs.js', 'rb').read()
+            else: data = open(os.path.join(r, n), encoding='utf-8').read().replace('Nightly', NAME).replace('-brand-product-name = Firefox', '-brand-product-name = ' + NAME).replace('trademarkInfo = { " " }', 'trademarkInfo = It does not come from Mozilla. Firefox is a trademark of the Mozilla Foundation.').replace('nightlyunofficial', NAME.lower()).encode()
+            if not os.path.exists(to) or open(to, 'rb').read() != data: open(to, 'wb').write(data)
+
+def package():
+    """dist/firefox as an application of Xevyron OS"""
+    at = OBJ + '/dist/firefox/'; out = OBJ + '/dist/%s.xvapp' % NAME; exe = NAME.lower(); names = sorted(os.path.relpath(os.path.join(r, n), at).replace('\\', '/') for r, _, ns in os.walk(at) for n in ns); read = lambda p: open(p, 'rb').read()
+    rule = '\n\n' + '=' * 78 + '\n\n'; note = rule.join([open(PORT + '/NOTICE.txt', encoding='utf-8').read()] + [open(p, encoding='utf-8', errors='replace').read() for p in (SRC + '/LICENSE', packages.FF + '/LICENSE.md', packages.FF + '/COPYING.LGPLv2.1')])
+    packages.pack([('app.conf', read(PORT + '/app.conf').replace(b'@VERSION@', version.encode()), 0), (exe, read(at + 'firefox'), 1), ('icon.png', read(PORT + '/icon.png'), 0), ('LICENSE.txt', note.encode(), 0)] + [(n, read(at + n), 0) for n in names if n not in ('firefox', 'precomplete')], out)
+    print('%s, %.1f MB' % (out, os.path.getsize(out) / 1e6))
+
 def pack():
     """Puts the files beside the program, first one by one into dist/bin, then as Mozilla ships them, most of them inside omni.ja, into dist/firefox"""
     got = described(); from mozpack.copier import FileCopier; from mozpack.manifests import InstallManifest; from mozbuild.preprocessor import Preprocessor; t = time.time(); n = 0; bad = []
@@ -316,7 +340,7 @@ def pack():
     print('%d files are new or have changed, %.0f s' % (n, time.time() - t), flush=True); to = OBJ + '/dist/firefox'; shutil.rmtree(to, ignore_errors=True)
     names = dict(MOZ_APP_NAME='firefox', PREF_DIR='defaults/preferences', MOZ_APP_DISPLAYNAME=ANSWERS['MOZ_APP_DISPLAYNAME'], MOZ_SYSTEM_NSPR=1, MOZ_SYSTEM_NSS=1, JAREXT='', MOZ_CHILD_PROCESS_NAME='plugin-container', BINPATH='bin', RESPATH='bin', LPROJ_ROOT='en', AB_CD='en-US', PKG_LOCALE_MANIFEST=OBJ + '/browser/installer/locale-manifest.in', DLL_PREFIX='lib', DLL_SUFFIX='.so', BIN_SUFFIX='', ENABLE_WEBDRIVER=1)
     said = run('main', 'pack', quiet=False, script=SRC + '/toolkit/mozapps/installer/packager.py', args=['-D%s=%s' % x for x in names.items()] + ['--format', 'omni', '--ignore-errors', SRC + '/browser/installer/package-manifest.in', OBJ + '/dist', to]); M.write(OBJ + '/pack.txt', said)
-    print(said[-6000:]); files = [os.path.join(r, f) for r, _, ns in os.walk(to) for f in ns]; print('packed in %.0f s: %s, %d files, %.1f MB' % (time.time() - t, to, len(files), sum(map(os.path.getsize, files)) / 1e6))
+    print(said[-6000:]); files = [os.path.join(r, f) for r, _, ns in os.walk(to) for f in ns]; print('packed in %.0f s: %s, %d files, %.1f MB' % (time.time() - t, to, len(files), sum(map(os.path.getsize, files)) / 1e6)); package()
 
 ARCHIVES = {'js_static': 'js/src/', 'mozglue_static': 'mozglue/static/'} # Mozilla gives these to the linker as archives, from which it takes what is still missing: some names are in the library as well
 def link(objects, rust_library):

@@ -480,8 +480,12 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *f, int fd) {
     f->n = MAX(f->n, i + 1);
     return 0;
 }
+int posix_spawnattr_init(posix_spawnattr_t *a) { *a = 0; return 0; }
+int posix_spawnattr_destroy(posix_spawnattr_t *a) { return 0; }
+int posix_spawnattr_setdeny_np(posix_spawnattr_t *a, int deny) { if (deny & ~(DENY_NET | DENY_FILES | DENY_SOUND | DENY_SPAWN | DENY_SYSTEM | DENY_CODE | DENY_OUTSIDE)) return EINVAL; *a = deny; return 0; }
+int posix_spawnattr_getdeny_np(const posix_spawnattr_t *a, int *deny) { *deny = *a; return 0; }
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *f, const posix_spawnattr_t *a, char *const argv[], char *const env[]) {
-    struct spawn_opts o = {.fds = {0, 1, 2}, .envp = env, .flags = SPAWN_KEEP};
+    struct spawn_opts o = {.fds = {0, 1, 2}, .envp = env, .flags = SPAWN_KEEP, .deny = a ? (u32)*a : 0};
     if (f) for (int i = 0; i < 3; i++) o.fds[i] = f->fd[i];
     char b[PATH_MAX];
     if (f && f->folder) { /* a name without / at its beginning is looked for from there */

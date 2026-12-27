@@ -209,6 +209,13 @@ def faults(t):
     for how in 'default', 'again', 'blocked', 'ignored', 'deep': out = v.sh('./clang %s; echo =$?' % how, 20); t.ok('it ends as it always did: ' + how, '=139' in out, out)
 
 @group(60)
+def confined(t):
+    """What a program can take away from the parts it starts: files, connections, other programs, code. From both compilers."""
+    import xevcc; elf = TMP + '/confined'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/confined.c']), 0); good = lambda out: re.search(r'confined: (\d\d) checks, 0 failed', out)
+    v = t.vm(image=with_files('confined', {'clang': elf, 'confined.c': 'tools/xcc/confined.c'}), cmdline='nogui', snapshot=False, smp=4); login(v, 'user', 'secret'); out = v.sh('cd /home/src; chmod 755 clang; ./clang', 30); t.ok('compiled by clang', good(out), out)
+    out = v.sh('xcc -o own confined.c && ./own', 40); t.ok('compiled by xcc', good(out) and 'warning' not in out, out)
+
+@group(60)
 def mapping(t):
     """Files in memory, protection of memory, sockets between processes: from both compilers, as a user and as the system, on the disk and in /tmp."""
     import xevcc; elf = TMP + '/mapping'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-w', '-o', elf, 'tools/xcc/mapping.c']), 0)

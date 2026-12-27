@@ -11,6 +11,28 @@
  #ifdef MOZ_DATA_REPORTING
    pref("app.shield.optoutstudies.enabled", true);
  #else
+--- a/browser/base/content/aboutDialog.xhtml
++++ b/browser/base/content/aboutDialog.xhtml
+@@ -104,7 +104,7 @@
+               </hbox>
+               <description class="text-blurb">
+                 <label id="aboutDialogHelpLink" is="text-link" data-l10n-id="aboutdialog-help-user"/>
+-                <label id="submit-feedback" is="text-link" data-l10n-id="aboutdialog-submit-feedback"/>
++                <label id="submit-feedback" is="text-link" hidden="true" data-l10n-id="aboutdialog-submit-feedback"/>
+               </description>
+             </vbox>
+ #endif
+@@ -138,8 +138,8 @@
+     <vbox id="bottomBox">
+       <hbox pack="center">
+         <label is="text-link" class="bottom-link" useoriginprincipal="true" href="about:license" data-l10n-id="bottomLinks-license"/>
+-        <label is="text-link" class="bottom-link" href="https://www.mozilla.org/about/legal/terms/firefox/" data-l10n-id="bottom-links-terms"/>
+-        <label is="text-link" class="bottom-link" href="https://www.mozilla.org/privacy/firefox/?utm_source=firefox-browser&#38;utm_medium=firefox-desktop&#38;utm_campaign=about-dialog" data-l10n-id="bottom-links-privacy"/>
++        <label is="text-link" class="bottom-link" href="https://www.mozilla.org/about/legal/terms/firefox/" hidden="true" data-l10n-id="bottom-links-terms"/>
++        <label is="text-link" class="bottom-link" href="https://www.mozilla.org/privacy/firefox/?utm_source=firefox-browser&#38;utm_medium=firefox-desktop&#38;utm_campaign=about-dialog" hidden="true" data-l10n-id="bottom-links-privacy"/>
+       </hbox>
+       <description id="trademark" data-l10n-id="trademarkInfo"></description>
+     </vbox>
 --- a/browser/base/content/browser-customtitlebar.js
 +++ b/browser/base/content/browser-customtitlebar.js
 @@ -28,6 +28,7 @@
@@ -99,6 +121,23 @@
  @RESPATH@/fonts/*
  #endif
  @RESPATH@/hyphenation/*
+--- a/browser/locales/en-US/browser/aboutDialog.ftl
++++ b/browser/locales/en-US/browser/aboutDialog.ftl
+@@ -76,11 +76,11 @@
+ aboutdialog-help-user = { -brand-product-name } Help
+ aboutdialog-submit-feedback = Submit Feedback
+ 
+-community-exp = <label data-l10n-name="community-exp-mozillaLink">{ -vendor-short-name }</label> is a <label data-l10n-name="community-exp-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.
++community-exp = { -brand-short-name } is made from the source code of <label data-l10n-name="community-exp-mozillaLink">{ -vendor-short-name }</label>, a <label data-l10n-name="community-exp-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.
+ 
+-community-2 = { -brand-short-name } is designed by <label data-l10n-name="community-mozillaLink">{ -vendor-short-name }</label>, a <label data-l10n-name="community-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.
++community-2 = { -brand-short-name } is made from the source code of <label data-l10n-name="community-mozillaLink">{ -vendor-short-name }</label>, a <label data-l10n-name="community-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.
+ 
+-helpus = Want to help? <label data-l10n-name="helpus-donateLink">Make a donation</label> or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>
++helpus = Want to help { -vendor-short-name }? <label data-l10n-name="helpus-donateLink">Make a donation</label> or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>
+ 
+ bottomLinks-license = Licensing Information
+ bottom-links-terms = Terms of Use
 --- a/browser/themes/windows/browser.css
 +++ b/browser/themes/windows/browser.css
 @@ -92,6 +92,26 @@
@@ -1293,6 +1332,21 @@
  #elif defined(XP_OPENBSD) || defined(XP_SOLARIS) || defined(__GLIBC__)
    return (intptr_t)(pthread_self());
  #elif defined(XP_NETBSD)
+--- a/ipc/chromium/src/base/process_util.h
++++ b/ipc/chromium/src/base/process_util.h
+@@ -145,6 +145,12 @@
+   // A mapping of (src fd -> dest fd) to propagate into the child
+   // process.  All other fds will be closed, except std{in,out,err}.
+   file_handle_mapping_vector fds_to_remap;
++#endif
++
++#if defined(__xevyron__)
++  // What the system denies the child process, XEV_DENY_* in <spawn.h>. Neither
++  // it nor anything it starts can get rid of this.
++  int deny = 0;
+ #endif
+ 
+ #if defined(XP_LINUX) && defined(MOZ_SANDBOX)
 --- a/ipc/chromium/src/base/process_util_posix.cc
 +++ b/ipc/chromium/src/base/process_util_posix.cc
 @@ -39,7 +39,7 @@
@@ -1317,7 +1371,7 @@
    // Get the maximum number of FDs possible.
 --- /dev/null
 +++ b/ipc/chromium/src/base/process_util_xevyron.cc
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,93 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1388,8 +1442,14 @@
 +    }
 +  }
 +
++  posix_spawnattr_t attributes;
++  posix_spawnattr_init(&attributes);
++  if (int err = posix_spawnattr_setdeny_np(&attributes, options.deny)) {
++    return Err(LaunchError("posix_spawnattr_setdeny_np", err));
++  }
++
 +  pid_t pid = 0;
-+  if (int err = posix_spawn(&pid, argv_cstr[0], &actions, nullptr,
++  if (int err = posix_spawn(&pid, argv_cstr[0], &actions, &attributes,
 +                            argv_cstr.get(), envp.get())) {
 +    CHROMIUM_LOG(WARNING) << "posix_spawn failed: " << strerror(err);
 +    return Err(LaunchError("posix_spawn", err));
@@ -1549,6 +1609,52 @@
  #  elif defined(MOZ_WIDGET_UIKIT)
  class IosProcessLauncher : public PosixProcessLauncher {
   public:
+@@ -603,6 +605,10 @@
+   return pathType;
+ }
+ 
++#ifdef MOZ_WIDGET_XEVYRON
++#  include <spawn.h>
++#endif
++
+ #ifdef MOZ_WIDGET_COCOA
+ class AutoCFTypeObject {
+  public:
+@@ -628,8 +634,34 @@
+       ENVIRONMENT_STRING(aValue);
+ }
+ 
++#ifdef MOZ_WIDGET_XEVYRON
++// The sandbox: a process gets what its work needs, and the system denies it
++// everything else from its first instruction on. What it has to read or show it
++// is handed by the parent process.
++static int Denied(GeckoProcessType aType, bool aIsFileContent) {
++  const int kAlways = XEV_DENY_SPAWN | XEV_DENY_SYSTEM;
++  switch (aType) {
++    case GeckoProcessType_Content:
++      // It plays sounds itself, and compiles scripts. Pages from the drive of
++      // the user have a process of their own, which reads their files.
++      return kAlways | XEV_DENY_NET | (aIsFileContent ? 0 : XEV_DENY_OUTSIDE);
++    case GeckoProcessType_RDD:
++    case GeckoProcessType_Utility:
++      return kAlways | XEV_DENY_NET | XEV_DENY_SOUND | XEV_DENY_CODE |
++             XEV_DENY_OUTSIDE;
++    case GeckoProcessType_Socket:
++      return kAlways | XEV_DENY_FILES | XEV_DENY_SOUND | XEV_DENY_CODE;
++    default:
++      return kAlways;
++  }
++}
++#endif
++
+ bool GeckoChildProcessHost::PrepareLaunch(
+     geckoargs::ChildProcessArgs& aExtraOpts) {
++#ifdef MOZ_WIDGET_XEVYRON
++  mLaunchOptions->deny = Denied(mProcessType, mIsFileContent);
++#endif
+ #if defined(XP_LINUX) && defined(MOZ_SANDBOX)
+   if (!SandboxLaunch::Configure(mProcessType, mUtilitySandbox, aExtraOpts,
+                                 mLaunchOptions.get())) {
 --- a/ipc/glue/SharedMemoryPlatform_posix.cpp
 +++ b/ipc/glue/SharedMemoryPlatform_posix.cpp
 @@ -109,6 +109,13 @@
@@ -4644,6 +4750,286 @@
  elif toolkit in ("cocoa", "uikit"):
      UNIFIED_SOURCES += ["ProcInfo.mm"]
  
+--- a/toolkit/components/remote/moz.build
++++ b/toolkit/components/remote/moz.build
+@@ -44,6 +44,13 @@
+         ]
+     CXXFLAGS += CONFIG["MOZ_GTK3_CFLAGS"]
+ 
++if CONFIG["MOZ_WIDGET_TOOLKIT"] == "xevyron":
++    SOURCES += [
++        "nsUnixRemoteServer.cpp",
++        "nsXevyronRemote.cpp",
++        "RemoteUtils.cpp",
++    ]
++
+ if CONFIG["MOZ_WIDGET_TOOLKIT"] == "windows":
+     SOURCES += [
+         "nsWinRemoteClient.cpp",
+--- a/toolkit/components/remote/nsRemoteService.cpp
++++ b/toolkit/components/remote/nsRemoteService.cpp
+@@ -17,6 +17,8 @@
+ #elif defined(XP_DARWIN)
+ #  include "nsMacRemoteServer.h"
+ #  include "nsMacRemoteClient.h"
++#elif defined(MOZ_WIDGET_XEVYRON)
++#  include "nsXevyronRemote.h"
+ #endif
+ #include "nsRemoteService.h"
+ 
+@@ -202,6 +204,8 @@
+   client = MakeUnique<nsWinRemoteClient>();
+ #elif defined(XP_DARWIN)
+   client = MakeUnique<nsMacRemoteClient>();
++#elif defined(MOZ_WIDGET_XEVYRON)
++  client = MakeUnique<nsXevyronRemoteClient>();
+ #else
+   return NS_ERROR_NOT_AVAILABLE;
+ #endif
+@@ -264,6 +268,8 @@
+   mRemoteServer = MakeUnique<nsWinRemoteServer>();
+ #elif defined(XP_DARWIN)
+   mRemoteServer = MakeUnique<nsMacRemoteServer>();
++#elif defined(MOZ_WIDGET_XEVYRON)
++  mRemoteServer = MakeUnique<nsXevyronRemoteServer>();
+ #else
+   return;
+ #endif
+--- a/toolkit/components/remote/nsUnixRemoteServer.cpp
++++ b/toolkit/components/remote/nsUnixRemoteServer.cpp
+@@ -3,7 +3,9 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "nsUnixRemoteServer.h"
+-#include "nsGTKToolkit.h"
++#ifdef MOZ_WIDGET_GTK
++#  include "nsGTKToolkit.h"
++#endif
+ #include "nsCOMPtr.h"
+ #include "nsICommandLineRunner.h"
+ #include "nsCommandLine.h"
+@@ -17,6 +19,7 @@
+ // time.
+ void nsUnixRemoteServer::SetStartupTokenOrTimestamp(
+     const nsACString& aStartupToken, uint32_t aTimestamp) {
++#ifdef MOZ_WIDGET_GTK
+   nsGTKToolkit* toolkit = nsGTKToolkit::GetToolkit();
+   if (!toolkit) {
+     return;
+@@ -27,6 +30,7 @@
+   }
+ 
+   toolkit->SetFocusTimestamp(aTimestamp);
++#endif
+ }
+ 
+ static bool FindExtensionParameterInCommand(const char* aParameterName,
+--- /dev/null
++++ b/toolkit/components/remote/nsXevyronRemote.cpp
+@@ -0,0 +1,161 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsXevyronRemote.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdio.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include "RemoteUtils.h"
++#include "mozilla/HashFunctions.h"
++#include "mozilla/UniquePtr.h"
++#include "nsTArray.h"
++#include "nsThreadUtils.h"
++#include "nsUnixRemoteServer.h"
++
++namespace {
++
++constexpr size_t kMost = 1 << 20;
++constexpr int kPatience = 5000;  // milliseconds
++
++struct Runner : nsUnixRemoteServer {
++  void Run(mozilla::Span<const char> aData) { HandleCommandLine(aData, 0); }
++};
++
++sockaddr_un Address(const char* aProgram, const char* aProfile) {
++  sockaddr_un a{};
++  a.sun_family = AF_UNIX;
++  snprintf(a.sun_path, sizeof(a.sun_path), "/tmp/%.40s-%08x.remote", aProgram,
++           mozilla::HashString(aProfile));
++  return a;
++}
++
++// Both sides give up when the other one says nothing for too long.
++bool Ready(int aFd, short aWhat) {
++  pollfd p{aFd, aWhat, 0};
++  int n;
++  do {
++    n = poll(&p, 1, kPatience);
++  } while (n < 0 && errno == EINTR);
++  return n > 0;
++}
++
++// A command line, up to where the other side stops writing.
++bool Receive(int aFd, nsTArray<char>& aData) {
++  char part[4096];
++  while (Ready(aFd, POLLIN)) {
++    ssize_t n = read(aFd, part, sizeof(part));
++    if (n < 0 && errno == EINTR) {
++      continue;
++    }
++    if (n <= 0) {
++      return n == 0 && !aData.IsEmpty();
++    }
++    if (aData.Length() + size_t(n) > kMost) {
++      return false;
++    }
++    aData.AppendElements(part, size_t(n));
++  }
++  return false;
++}
++
++}  // namespace
++
++nsresult nsXevyronRemoteServer::Startup(const char* aAppName,
++                                        const char* aProfileName) {
++  sockaddr_un a = Address(aAppName, aProfileName);
++  mSocket = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (mSocket < 0 ||
++      bind(mSocket, reinterpret_cast<sockaddr*>(&a), sizeof(a)) ||
++      listen(mSocket, 8) || pipe2(mStop, O_CLOEXEC) ||
++      pthread_create(&mThread, nullptr, Listen, this)) {
++    for (int* fd : {&mSocket, &mStop[0], &mStop[1]}) {
++      if (*fd >= 0) {
++        close(*fd);
++      }
++      *fd = -1;
++    }
++    return NS_ERROR_FAILURE;
++  }
++  return NS_OK;
++}
++
++void nsXevyronRemoteServer::Shutdown() {
++  if (mSocket < 0) {
++    return;
++  }
++  close(mStop[1]);  // wakes the thread
++  pthread_join(mThread, nullptr);
++  close(mStop[0]);
++  close(mSocket);
++  mSocket = mStop[0] = mStop[1] = -1;
++}
++
++/* static */
++void* nsXevyronRemoteServer::Listen(void* aSelf) {
++  auto* self = static_cast<nsXevyronRemoteServer*>(aSelf);
++  for (;;) {
++    pollfd p[2] = {{self->mSocket, POLLIN, 0}, {self->mStop[0], POLLIN, 0}};
++    if (poll(p, 2, -1) < 0 && errno == EINTR) {
++      continue;
++    }
++    if (p[1].revents || (p[0].revents & (POLLERR | POLLNVAL))) {
++      return nullptr;
++    }
++    int fd = accept(self->mSocket, nullptr, nullptr);
++    if (fd < 0) {
++      continue;
++    }
++    nsTArray<char> data;
++    if (Receive(fd, data)) {
++      const char yes = 1;
++      (void)write(fd, &yes, 1);
++      NS_DispatchToMainThread(NS_NewRunnableFunction(
++          "nsXevyronRemoteServer", [data = std::move(data)] {
++            Runner().Run(mozilla::Span(data.Elements(), data.Length()));
++          }));
++    }
++    close(fd);
++  }
++}
++
++nsresult nsXevyronRemoteClient::SendCommandLine(const char* aProgram,
++                                                const char* aProfile,
++                                                int32_t argc, const char** argv,
++                                                bool aRaise) {
++  sockaddr_un a = Address(aProgram, aProfile);
++  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (fd < 0) {
++    return NS_ERROR_FAILURE;
++  }
++  nsresult rv = NS_ERROR_NOT_AVAILABLE;  // nobody is there
++  if (!connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a))) {
++    int length = 0;
++    mozilla::UniquePtr<char[]> line =
++        ConstructCommandLine(argc, argv, nullptr, &length);
++    ssize_t done = 0, n = 0;
++    while (line && done < length) {
++      n = write(fd, line.get() + done, size_t(length - done));
++      if (n < 0 && errno == EINTR) {
++        continue;
++      }
++      if (n <= 0) {
++        break;
++      }
++      done += n;
++    }
++    char answer;
++    if (line && done == length && !shutdown(fd, SHUT_WR) &&
++        Ready(fd, POLLIN) && read(fd, &answer, 1) == 1) {
++      rv = NS_OK;
++    }
++  }
++  close(fd);
++  return rv;
++}
+--- /dev/null
++++ b/toolkit/components/remote/nsXevyronRemote.h
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef TOOLKIT_COMPONENTS_REMOTE_NSXEVYRONREMOTE_H_
++#define TOOLKIT_COMPONENTS_REMOTE_NSXEVYRONREMOTE_H_
++
++#include <pthread.h>
++
++#include "nsRemoteClient.h"
++#include "nsRemoteServer.h"
++
++// The browser that is running listens at a local socket. The system keeps the
++// names of these apart for each user, and lets nobody connect who is denied more
++// than the one that listens.
++class nsXevyronRemoteServer final : public nsRemoteServer {
++ public:
++  ~nsXevyronRemoteServer() override { Shutdown(); }
++
++  nsresult Startup(const char* aAppName, const char* aProfileName) override;
++  void Shutdown() override;
++
++ private:
++  static void* Listen(void* aSelf);
++
++  int mSocket = -1;
++  int mStop[2] = {-1, -1};
++  pthread_t mThread{};
++};
++
++class nsXevyronRemoteClient final : public nsRemoteClient {
++ public:
++  nsresult Init() override { return NS_OK; }
++  nsresult SendCommandLine(const char* aProgram, const char* aProfile,
++                           int32_t argc, const char** argv,
++                           bool aRaise) override;
++};
++
++#endif  // TOOLKIT_COMPONENTS_REMOTE_NSXEVYRONREMOTE_H_
 --- a/toolkit/library/gen_buildid.py
 +++ b/toolkit/library/gen_buildid.py
 @@ -48,6 +48,7 @@
@@ -4654,6 +5040,45 @@
      ):
          elf_note = """
  #include <elf.h>
+--- a/toolkit/locales/en-US/toolkit/branding/brandings.ftl
++++ b/toolkit/locales/en-US/toolkit/branding/brandings.ftl
+@@ -20,10 +20,10 @@
+ -mozmonitor-brand-name = Mozilla Monitor
+ -pocket-brand-name = Pocket
+ -send-brand-name = Firefox Send
+--screenshots-brand-name = Firefox Screenshots
++-screenshots-brand-name = { -brand-short-name } Screenshots
+ -mozilla-vpn-brand-name = Mozilla VPN
+--profiler-brand-name = Firefox Profiler
+--translations-brand-name = Firefox Translations
++-profiler-brand-name = { -brand-short-name } Profiler
++-translations-brand-name = { -brand-short-name } Translations
+ -focus-brand-name = Firefox Focus
+ -relay-brand-name = Firefox Relay
+ -relay-brand-short-name = Relay
+@@ -42,18 +42,18 @@
+ 
+ # “Suggest” can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefox-suggest-brand-name = Firefox Suggest
++-firefox-suggest-brand-name = { -brand-short-name } Suggest
+ 
+ # ”Home" can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefox-home-brand-name = Firefox Home
++-firefox-home-brand-name = { -brand-short-name } Home
+ 
+ # View" can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefoxview-brand-name = Firefox View
++-firefoxview-brand-name = { -brand-short-name } View
+ 
+ # Firefox Labs is the name for a page in Settings to allow users to learn about
+ # experimental and in-development features, and turn those features on and off.
+ # The "Labs" portion can be localized, “Firefox” must be treated as a brand
+ # and kept in English.
+--firefoxlabs-brand-name = Firefox Labs
++-firefoxlabs-brand-name = { -brand-short-name } Labs
 --- a/toolkit/modules/AppConstants.sys.mjs
 +++ b/toolkit/modules/AppConstants.sys.mjs
 @@ -88,6 +88,8 @@
@@ -4722,12 +5147,24 @@
      Output(
 --- a/toolkit/xre/nsXREDirProvider.cpp
 +++ b/toolkit/xre/nsXREDirProvider.cpp
-@@ -1167,6 +1167,13 @@
+@@ -1162,11 +1162,25 @@
+   MOZ_TRY(NS_NewLocalFile(path, getter_AddRefs(localDir)));
+ #elif defined(XP_UNIX)
+   const char* homeDir = PR_GetEnv("HOME");
++#  ifdef MOZ_WIDGET_XEVYRON
++  // An application has a folder of its own, also without the permission for the
++  // files of the user.
++  if (const char* data = PR_GetEnv("APP_DATA"); data && *data) {
++    homeDir = data;
++  }
++#  endif
+   if (!homeDir || !*homeDir) return NS_ERROR_FAILURE;
+ 
  #  ifdef ANDROID /* We want (ProfD == ProfLD) on Android. */
    MOZ_TRY(NS_NewNativeLocalFile(nsDependentCString(homeDir),
                                  getter_AddRefs(localDir)));
 +#  elif defined(MOZ_WIDGET_XEVYRON)
-+  // ~/.mozilla, and what can be lost is in ~/.cache/mozilla
++  // What can be lost is in .cache
 +  MOZ_TRY(NS_NewNativeLocalFile(nsDependentCString(homeDir),
 +                                getter_AddRefs(localDir)));
 +  if (aLocal) {
@@ -6804,7 +7241,7 @@
 +#endif  // widget_xevyron_nsWidgetFactory_h
 --- /dev/null
 +++ b/widget/xevyron/nsWindow.cpp
-@@ -0,0 +1,930 @@
+@@ -0,0 +1,937 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -7076,6 +7513,13 @@
 +LayoutDeviceIntPoint nsWindow::GetClientOffset() {
 +  MutexAutoLock lock(mLock);
 +  return LayoutDeviceIntPoint(0, mTop);
++}
++
++// A window that is made to fit what is in it needs room for the title bar too.
++LayoutDeviceIntMargin nsWindow::NormalSizeModeClientToWindowMargin() {
++  const bool title = !IsPopup() && mWindowType != WindowType::Invisible &&
++                     !mCustomTitlebar;
++  return LayoutDeviceIntMargin(title ? XW_TITLE_H : 0, 0, 0, 0);
 +}
 +
 +LayoutDeviceIntRect nsWindow::GetClientBounds() {
@@ -7737,7 +8181,7 @@
 +}
 --- /dev/null
 +++ b/widget/xevyron/nsWindow.h
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,140 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -7793,6 +8237,7 @@
 +  LayoutDeviceIntRect GetClientBounds() override;
 +  LayoutDeviceIntSize GetClientSize() override;
 +  LayoutDeviceIntPoint GetClientOffset() override;
++  LayoutDeviceIntMargin NormalSizeModeClientToWindowMargin() override;
 +  LayoutDeviceIntPoint WidgetToScreenOffset() override;
 +  void Invalidate(const LayoutDeviceIntRect& aRect) override;
 +  nsresult SetTitle(const nsAString& aTitle) override;

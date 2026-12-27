@@ -95,6 +95,20 @@ static struct owner new_owner(const struct inode *dir, u32 mode) {
     const struct proc *p = self();
     return p && p->cred.uid ? (struct owner){p->cred.uid, p->cred.gid, mode} : (struct owner){dir->own.uid, dir->own.gid, mode};
 }
+/* With DENY_OUTSIDE: its own pictures and texts, what is the same in every computer, how everything looks, and devices that give away nothing. */
+static bool within(const struct proc *p, const char *path, bool write) {
+    static const char *const devices[] = {"null", "zero", "random", "urandom", "audio"};
+    size_t g = strlen(p->ground), h = strlen(p->cred.home);
+    if (!strncmp(path, "/dev/", 5)) { for (int i = 0; i < (int)ARRAY_LEN(devices); i++) if (!strcmp(path + 5, devices[i])) return true; return false; }
+    if (write) return false;
+    if (g && strcmp(p->ground, p->cred.home) && !strncmp(path, p->ground, g) && (path[g] == '/' || !path[g])) return true;
+    return !strncmp(path, "/sys/", 5) || !strcmp(path, "/etc/xevyron.conf") || (h && !strncmp(path, p->cred.home, h) && !strcmp(path + h, "/.config/xevyron.conf"));
+}
+/* A folder on the way from the home to the own one of a program without the files of the user: that it is there is no secret, but what else is in it. */
+static bool above(const struct proc *p, const char *path) {
+    size_t n = strlen(path), h = strlen(p->cred.home);
+    return p->cred.deny & DENY_FILES && !(p->cred.deny & DENY_OUTSIDE) && n > h && !strncmp(path, p->cred.home, h) && !strncmp(p->confine, path, n) && p->confine[n] == '/';
+}
 /* /home stands for the home folder of the user. Programs that have not asked for the files of the user only get at their own folder there. */
 static int real_path(char *out, const char *path, bool write) {
     const struct proc *p = self();
@@ -103,13 +117,14 @@ static int real_path(char *out, const char *path, bool write) {
     if (home && strlen(p->cred.home) + strlen(path + 5) >= PATH_MAX) return -ENAMETOOLONG;
     strlcpy(out, home ? p->cred.home : path, PATH_MAX);
     if (home) strlcat(out, path + 5, PATH_MAX);
+    if (p->cred.deny & DENY_OUTSIDE) return within(p, out, write) ? 0 : -EACCES;
     if (!(p->cred.deny & DENY_FILES) || (strncmp(out, "/users/", 7) && strncmp(out, "/volumes/", 9))) return 0;
     size_t n = strlen(p->confine), h = strlen(p->cred.home), g = strlen(p->ground);
     if (n && !strncmp(out, p->confine, n) && (out[n] == '/' || !out[n])) return 0;
     if (*p->granted && !strcmp(out, p->granted)) return 0;
     if (!write && g && !strncmp(out, p->ground, g) && (out[g] == '/' || !out[g])) return 0; /* its own pictures and texts */
     if (!write && !strncmp(out, p->cred.home, h) && (!out[h] || !strcmp(out + h, "/.config/xevyron.conf"))) return 0; /* how everything looks */
-    return -EACCES;
+    return !write && above(p, out) ? 0 : -EACCES;
 }
 
 /* Find the filesystem responsible for an absolute path; *rest = remainder without leading slash. */
@@ -331,6 +346,7 @@ int vfs_open(const char *given, u32 flags, struct file **out) {
     const char *rest, *name;
     char path[PATH_MAX];
     int e = real_path(path, given, (flags & O_ACCMODE) != O_RDONLY || flags & O_CREAT);
+    if (!e && self() && above(self(), path)) e = -EACCES;
     if (e) return e;
     struct fs *fs = fs_for(path, &rest);
     if (!fs) return -ENOENT;

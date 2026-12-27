@@ -42,6 +42,8 @@ def apps_rights(t):
     own = ('#include <fcntl.h>', '#include <stdio.h>', '#include <sys/stat.h>', '#include <time.h>', 'static int change(const char *p) { struct timespec t[2] = {{1, 0}, {1, 0}}; int fd = open(p, O_RDONLY); return fd < 0 ? 9 : !fchmod(fd, 0777) + 2 * !futimens(fd, t); }', 'int main(int n, char **a) { mkdir("/home/.apps/t.own/f", 0700); printf("home %d, letter %d, own %d\\n", change("/home"), change(a[1]), change("/home/.apps/t.own/f")); return 0; }')
     for l in own: sh("echo '%s' >> /tmp/own.c" % l)
     make(v, 't.own', '/bin/true', ''); out = sh('xcc /tmp/own.c -o /tmp/t.own/run && xpkg build /tmp/t.own /tmp/p.xvapp; xpkg install /tmp/p.xvapp; xpkg run t.own /home/letter'); t.ok('what it can only read keeps its rights and its time, also through an open file', 'home 0, letter 0, own 3' in out, out)
+    for l in ('#include <errno.h>', '#include <fcntl.h>', '#include <stdio.h>', '#include <sys/stat.h>', '#include <unistd.h>', 'int main(void) { struct stat s; const char *up = "/home/.apps"; int there = !stat(up, &s) && S_ISDIR(s.st_mode), made = mkdir(up, 0700), list = open(up, O_RDONLY); printf("there %d, made %d, list %d, mode %d, gone %d, other %d\\n", there, made, list, chmod(up, 0777), rmdir(up), stat("/home/.apps/t.cat", &s)); return 0; }'): sh("echo '%s' >> /tmp/up.c" % l)
+    make(v, 't.up', '/bin/true', ''); out = sh('xcc /tmp/up.c -o /tmp/t.up/run && xpkg run /tmp/t.up'); t.ok('it sees that the folder above its own is there, but not what else is in it, and cannot change it', 'there 1, made -1, list -1, mode -1, gone -1, other -1' in out, out)
     srv.shutdown()
 
 @group(90)

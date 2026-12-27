@@ -195,6 +195,8 @@ Threads and programs run on all cores of the processor at the same time. What tw
 
 A program inherits only the descriptors it is given: three, more with `posix_spawn` and `posix_spawn_file_actions_adddup2`, and with `posix_spawn` those that were marked for it with `fcntl(fd, F_SETFD, 0)`. There is no `fork`. An application needs the permission `programs` for this.
 
+A program can take rights away from what it starts, for example from a part that reads files from strangers: `posix_spawnattr_setdeny_np(&attributes, XEV_DENY_NET | XEV_DENY_OUTSIDE)` from `<spawn.h>`. `XEV_DENY_NET`, `FILES`, `SOUND`, `SPAWN`, `SYSTEM` and `CODE` are the permissions of applications. `XEV_DENY_OUTSIDE` leaves only what the program is handed as open descriptors, and reading its own folder and the parts of the system: no other file, no message to another program and no list of them. Nothing that has been taken away comes back, also not for programs that it starts. `ps -d` shows it.
+
 Programs find each other through ports: `port_open` with a name, `port_find`, `port_send`, `port_recv`. A message has a fixed size. `notify(title, text)` shows a notification.
 
 Programs that exchange a lot use the POSIX headers, in a source file without `<xev.h>`: `mmap` with `MAP_SHARED` on a file or on `memfd_create`, and `socketpair` or `socket(AF_UNIX, …)`. `sendmsg` with `SCM_RIGHTS` hands over open files and memory. `fcntl(fd, F_DUPFD_RDONLY, 0)` makes a second descriptor for the same contents that can only read, for a program that must not change them. See [PORTING.md](PORTING.md).

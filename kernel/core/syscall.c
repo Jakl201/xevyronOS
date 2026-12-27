@@ -378,7 +378,7 @@ static i64 dispatch(struct regs *r) {
         wrmsr(MSR_FSBASE, a);
         return 0;
     case SYS_fault: return fault_call(r, (int)a, b, c);
-    case SYS_local: return local_call((int)a, b, c, d);
+    case SYS_local: return denied(DENY_OUTSIDE) && (a == LOCAL_BIND || a == LOCAL_CONNECT) ? -EPERM : local_call((int)a, b, c, d); /* a pair is its own, and what it was handed */
 
     case SYS_open: return sys_open(a, (u32)b);
     case SYS_close:
@@ -487,6 +487,7 @@ static i64 dispatch(struct regs *r) {
 
     case SYS_port_create: {
         char name[32] = "";
+        if (denied(DENY_OUTSIDE)) return -EPERM;
         if (a && (e = strncpy_from_user(name, (char *)a, sizeof name)) < 0) return e;
         if (*name && port_find(name) > 0) return -EEXIST;
         if (!strcmp(name, "desktop") ? !in_front() : !strncmp(name, "sys.", 4) && !is_system()) return -EPERM; /* nobody can pretend to be these */
@@ -497,11 +498,13 @@ static i64 dispatch(struct regs *r) {
     }
     case SYS_port_find: {
         char name[32];
+        if (denied(DENY_OUTSIDE)) return -EPERM;
         if ((e = strncpy_from_user(name, (char *)a, sizeof name)) < 0) return e;
         return port_find(name);
     }
     case SYS_send: {
         struct msg m;
+        if (denied(DENY_OUTSIDE)) return -EPERM;
         if (copy_from_user(&m, (void *)b, sizeof m)) return -EFAULT;
         if (m.type < MSG_USER) return -EPERM; /* kernel message types cannot be forged */
         m.pid = current->proc->pid;
@@ -525,8 +528,8 @@ static i64 dispatch(struct regs *r) {
     case SYS_keymap: return denied(DENY_SYSTEM) ? -EPERM : input_set_keymap((int)a);
 
     case SYS_sysinfo: return sys_sysinfo(a);
-    case SYS_proclist: return sys_list(a, (int)b, false);
-    case SYS_pcilist: return sys_list(a, (int)b, true);
+    case SYS_proclist: return denied(DENY_OUTSIDE) ? -EPERM : sys_list(a, (int)b, false);
+    case SYS_pcilist: return denied(DENY_OUTSIDE) ? -EPERM : sys_list(a, (int)b, true);
     case SYS_power:
         if (!in_front() && !(current->proc->cred.caps & CAP_ADMIN)) return -EPERM;
         if (denied(DENY_SYSTEM)) return -EPERM;
@@ -569,7 +572,7 @@ static i64 dispatch(struct regs *r) {
     case SYS_utime: return (e = upath(path, a)) ? e : vfs_utime(path, b == UTIME_NOW_ ? realtime() : (i64)b, b == UTIME_NOW_);
     case SYS_limit: return sys_limit((u32)a, b);
     case SYS_debug: return debug_call((int)a, (int)b, c, d, r->r8);
-    case SYS_crashes: return crash_list(a, b, c);
+    case SYS_crashes: return denied(DENY_OUTSIDE) ? -EPERM : crash_list(a, b, c);
     case SYS_random: {
         u8 k[256];
         if (b > sizeof k) return -EINVAL;
@@ -578,9 +581,10 @@ static i64 dispatch(struct regs *r) {
     }
 
     case SYS_socket: if (denied(DENY_NET)) return -EACCES; e = sock_create((int)a, &f); return e ? e : fd_install(f);
-    case SYS_wifi: return a != WIFI_GET && denied(DENY_SYSTEM) ? -EPERM : wifi_call((int)a, b, c);
+    case SYS_wifi: return denied(DENY_OUTSIDE) || (a != WIFI_GET && denied(DENY_SYSTEM)) ? -EPERM : wifi_call((int)a, b, c);
     case SYS_netinfo: {
         struct netinfo ni;
+        if (denied(DENY_OUTSIDE)) return -EPERM;
         e = net_info(&ni);
         return e ? e : copy_to_user((void *)a, &ni, sizeof ni);
     }

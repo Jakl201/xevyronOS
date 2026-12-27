@@ -77,6 +77,7 @@ if os.path.exists(mozilla.HOME + mozilla.Nss.places[False] + '/bin/ssl_gtest.elf
         t.ok('%d tests of Mozilla' % count['passed'], not bad and not said, '\n'.join(said + ['%s: %s\n%s' % (j.test.path, j.rc, (j.err or j.out or '')[-600:]) for j in bad]))
 
 FIREFOX = mozilla.HOME + '/large/dist/firefox'
+NAME, ID = (re.search(r'(?m)^%s=(.*)$' % k, open(os.path.join(ROOT, 'ports/vulpes/app.conf'), encoding='utf-8').read())[1].strip() for k in ('name', 'id')); PACKAGE = mozilla.HOME + '/large/dist/%s.xvapp' % NAME
 CHECKS = 'visits loop wasm worker crypto database texts svg png jpeg webp frame animation sound kinds film fetch'.split() # in tools/firefox.html
 def crashes(v):
     """The reports about crashed programs in this machine, and what the kernel said. Firefox writes to the same terminal at any time, also into the echo of a command, so not everything that comes back is a report: they are known by their names"""
@@ -117,13 +118,18 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         for n, data in files.items(): fs.write('users/user/' + n, data)
         fs.close(); f.close(); return img
     beside = lambda n: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), n), 'rb').read()
+    def pdf():
+        """A document of one page: a text and a red box"""
+        body = b'1 0 0 rg 40 40 120 60 re f 0 g BT /F1 36 Tf 40 200 Td (A page in PDF) Tj ET'; out = b'%PDF-1.4\n'; at = []
+        for i, o in enumerate((b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R]/Count 1>>', b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', b'<</Length %d>>stream\n%s\nendstream' % (len(body), body), b'<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'), 1): at.append(len(out)); out += b'%d 0 obj%s endobj\n' % (i, o)
+        return out + b'xref\n0 6\n0000000000 65535 f \n' + b''.join(b'%010d 00000 n \n' % a for a in at) + b'trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF' % len(out)
     PREFS = b'user_pref("browser.dom.window.dump.enabled", true);\n'
     @group(200)
     def firefox(t):
         """Firefox without a window, in a machine that reaches nobody: what it says about itself, a picture of a page, and a page that checks scripts, workers, databases, pictures, sounds and films from inside, in a second start with the same profile"""
         img = with_firefox('firefox', {'page.html': beside('firefox.html'), 'p/user.js': PREFS})
         v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True); sh = lambda c, s=40: v.sh(c, s); sh('chmod 755 /home/firefox/firefox; cd /home/firefox')
-        out = sh('./firefox --version; echo =$?'); t.eq('it says what it is', out, 'Mozilla Firefox %s\n=0\n' % mozilla.VERSION['release'])
+        out = sh('./firefox --version; echo =$?'); t.eq('it says what it is', out, 'Xevyron %s %s\n=0\n' % (NAME, mozilla.VERSION['release']))
         out = sh('./firefox --help; echo =$?'); t.ok('it lists its options', all(o in out for o in ('--full-version', '--safe-mode', '--headless', '--screenshot')) and '=0' in out, out[-1500:])
         out = sh('./firefox --headless --profile /home/p --screenshot /home/shot.png --window-size 400,500 file:///home/page.html; echo =$?', 60); t.ok('it makes a picture of a page and ends', '=0' in out, out[-1500:])
         begin = len(v.log); v.send('./firefox --headless --profile /home/p file:///home/page.html &\n')
@@ -172,6 +178,18 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         v.key('ctrl-t'); tiles = X + 380, Y + 340, 720, 90; t.ok('a new tab with its page', wait(lambda: colors(*tiles) > 100, 20), colors(*tiles)); time.sleep(.5); v.drag(X + 190, Y - 62, X + 340, Y + 503, steps=14, pause=.06); wait(lambda: len(v.windows()) == 2, 10); t.eq('a tab pulled out of the window gets its own', len(v.windows()), 2)
         v.key('ctrl-l'); v.type('about:preferences\n'); t.ok('the settings', v.window('Settings', timeout=15)); t.shot(v, 'firefox-window'); v.key('ctrl-w'); t.ok('closing its only tab closes a window', v.gone('Settings')); says('the first window is active again', 'focus')
         v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', crashes(v), []); v.close(); discard(img)
+    def in_time(beeps, drops, gone=2048 / 48000):
+        """Six beeps of 0.1 s, one at every second. QEMU throws `gone` seconds away at a time, `drops` times in all, also in the middle of a beep: then only its beginning or only its end is where it should be."""
+        if len(beeps) != 6 or max(b - a for a, b in beeps) > .12: return False
+        long = max(b - a for a, b in beeps)
+        def fits(start):
+            before = 0
+            for i, (a, b) in enumerate(beeps):
+                late = [round(x / gone) for x in (i + start - a, i + start + long - b) if abs(x - round(x / gone) * gone) <= .011]; late = [m for m in late if before <= m <= drops]
+                if not late or b - a < long - (max(late) - before) * gone - .011: return False # shorter only by what is missing
+                before = max(late)
+            return True
+        return long > .09 and (fits(beeps[0][0]) or fits(beeps[0][1] - long))
     @group(200, realtime=True)
     def firefox_sound(t):
         """What the sound card plays: other rates and one channel, left and right, stopping and going on, volume, sounds from a script, a film, and no sound card at all"""
@@ -190,19 +208,19 @@ if os.path.exists(FIREFOX + '/omni.ja'):
             if len(x) < 2400: return 0
             f = np.abs(np.fft.rfft(x * np.hanning(len(x)))); return round(float(np.argmax(f)) * 48000 / len(x), 1)
         near = lambda x, y, by: abs(x - y) <= by; level = lambda x: power(x) / 11585 # 1: a sine of half the full height
-        # QEMU sometimes throws 2,048 frames away and says so in its trace; only so often may something be missing
-        gone = 2048 / 48000; beeps, rest = parts[:6], parts[6:]; show = [(short(a), short(b - a)) for a, b in parts]; miss = [round((1 - b[0] + a[0]) / gone) for a, b in zip(beeps, beeps[1:])]; best = max(beeps or [(0, 0)], key=lambda p: p[1] - p[0])
-        t.ok('a beep at every second, from 44,100 samples in one channel', len(beeps) == 6 and all(b - a < .12 for a, b in beeps) and .09 < best[1] - best[0] and min(miss) >= 0 and sum(miss) <= drops and all(near(1 - b[0] + a[0], m * gone, .011) for a, b, m in zip(beeps, beeps[1:], miss)), (show, drops))
+        # QEMU sometimes throws 2,048 frames away when the computer halts, and says so in its trace; only so often may something be missing, late or left out. The pause itself takes effect up to 35 ms later when the computer has much to do (30 runs)
+        gone = 2048 / 48000; beeps, rest = parts[:6], parts[6:]; show = [(short(a), short(b - a)) for a, b in parts]; best = max(beeps or [(0, 0)], key=lambda p: p[1] - p[0])
+        t.ok('a beep at every second, from 44,100 samples in one channel', in_time(beeps, drops), (show, drops))
         t.ok('of the right height and as loud on both sides', all(near(hz(cut(best, .01, .01)[:, c]), 1000, 15) and near(power(cut(best, .01, .01)[:, c]) / 8192, 1, .05) for c in (0, 1)), [(hz(cut(best, .01, .01)[:, c]), power(cut(best, .01, .01)[:, c])) for c in (0, 1)])
-        n = float(tell('beeps')[0]); t.ok('the end is told when it has been heard', 5.45 < n < 6.1, n)
+        n = float(tell('beeps')[0]); t.ok('the end is told when it has been heard', 5.45 < n < 6.1 + drops * gone, (n, drops))
         if not t.ok('then a sound in two parts, one of a script, two at once and one of a film, and silence where it is muted', len(rest) == 5, (show, said)): discard(img); return
         one, two, own, both, film = rest; long = lambda p: p[1] - p[0]; a, b = [float(x.split()[1]) for x in said if x.startswith('stands')]
         t.ok('left and right', all(near(hz(cut(p)[:, c]), 440 + 440 * c, 3) for p in (one, two) for c in (0, 1)), [hz(cut(p)[:, c]) for p in (one, two) for c in (0, 1)]); t.ok('it is as loud as it should be', near(level(cut(one)), 1, .03), level(cut(one))); t.ok('half the volume is half as loud', near(level(cut(two)), .5, .02), level(cut(two)))
-        t.ok('the time Firefox tells is what has been heard: when it stops, only what has been handed over comes after it, 100 ms in the queue and 64 in the card', all(-.02 - drops * gone < x < .18 for x in (long(one) - a, long(one) + long(two) - b)), (long(one), a, long(one) + long(two), b, drops))
+        t.ok('the time Firefox tells is what has been heard: when it stops, only what has been handed over comes after it, 100 ms in the queue and 64 in the card', all(-.02 - drops * gone < x < .21 for x in (long(one) - a, long(one) + long(two) - b)), (long(one), a, long(one) + long(two), b, drops))
         cracks = [len(np.flatnonzero(np.diff(np.flatnonzero(np.r_[False, np.abs(np.diff(cut(p)[:, 0], 2)) > h, True])) > 480)) for p, h in ((one, 80), (two, 40))]; t.ok('no gap and no crack in it', sum(cracks) <= drops, (cracks, drops))
         t.ok('a sound that a script makes', tell('context') == ['48000', 'running'] and near(hz(cut(own)[:, 0]), 600, 3) and .95 - drops * gone < long(own) < 1.06 and near(level(cut(own)), 1, .03), (tell('context'), hz(cut(own)[:, 0]), long(own), level(cut(own))))
         x = cut(both)[:, 0]; f = np.abs(np.fft.rfft(x * np.hanning(len(x)))); at = lambda q: float(f[int((q - 5) * len(x) / 48000):int((q + 5) * len(x) / 48000) + 1].max() * 4 / len(x)); t.ok('two sounds at once, one of them in another rate', 1.4 - drops * gone < long(both) < 1.7 and at(500) > 8000 and at(700) > 8000 and at(600) < 1500, (long(both), at(500), at(600), at(700)))
-        f = tell('film'); t.ok('a film with its sound, which begins after 0.9 seconds', 2.9 - drops * gone < long(film) < 3.2 and near(hz(cut(film)[:, 0]), 660, 3) and int(f[1]) <= 2 and int(f[3]) > 90, (f, long(film), hz(cut(film)[:, 0]), drops)); t.eq('a page that asks for cameras and microphones is told that there are none', tell('devices'), ['0'])
+        f = tell('film'); t.ok('a film with its sound, which begins after 0.9 seconds', 2.9 - drops * gone < long(film) < 3.2 and near(hz(cut(film)[:, 0]), 660, 3) and int(f[1]) <= 2 + drops and int(f[3]) > 90, (f, long(film), hz(cut(film)[:, 0]), drops)); t.eq('a page that asks for cameras and microphones is told that there are none', tell('devices'), ['0'])
         v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True); v.sh('true'); v.send('/home/firefox/firefox --headless --profile /home/p file:///home/page.html &\n')
         try: v.expect(r'SAID (film|end)', 60)
         except AssertionError as e: t.ok('without a sound card the page goes on', False, str(e))
@@ -220,3 +238,35 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         said = dict((m[1], (m[0], m[2])) for m in re.findall(r'CHECK (\w+) (\w+): ([^\r\n]*)', v.log.decode(errors='replace')))
         for n in 'kinds whole place pieces together sound broken'.split(): t.ok('page: ' + n, said.get(n, ('',))[0] == 'ok', said.get(n, 'it said nothing'))
         t.ok('nothing has crashed', not crashes(v), said); v.close(); discard(img)
+    def denied(v):
+        """What the processes of the browser are denied: the first one, then the set of all others"""
+        rows = re.findall(r'(?m)^ *(\d+) +(\d+) .* %s(?:  without (.*?))?\r?$' % NAME.lower(), v.sh('ps -d')); pids = {r[0] for r in rows}; first = [r[2] for r in rows if r[1] not in pids]; return (first or [None])[0], {r[2] for r in rows if r[1] in pids}
+    @group(200)
+    def firefox_package(t):
+        """The browser as an application: installed with a double click, its name, picture and permissions, its own folder, what its processes are denied, pages from a server in a process that reaches nothing, a second start, and removing it"""
+        page = beside('firefox.html'); data = '/home/.apps/' + ID; img = own_image('firefox_package', ({},), mb=1536); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off)
+        for n, d in {NAME + '.xvapp': open(PACKAGE, 'rb').read(), 'www/page.html': page, 'www/two.html': b'<!DOCTYPE html><title>Second</title><h1>two</h1>', 'sheet.pdf': pdf(), 'note.html': b'<!DOCTYPE html><title>Note</title><h1>from the drive</h1>'}.items(): fs.write('users/user/' + n, d)
+        fs.close(); f.close(); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True); sh = v.sh; ask = 'Install an Application'; titles = lambda: [w['title'] for w in v.windows()]
+        sh('open /home'); v.window('Home'); time.sleep(.6); v.press(NAME + '.xvapp', n=2); v.window(ask, timeout=20); t.ok('the package says what it is and what it may do', v.sees(NAME) and v.sees('It does not come from Mozilla.') and v.sees('Read and change all your files') and v.unseen('Change the volume*', timeout=0), v.texts()); t.shot(v, 'firefox-package')
+        v.press('Install'); t.ok('it is installed', v.sees('It is installed for you*', timeout=40), v.texts()); sh('rm /home/%s.xvapp' % NAME); v.press('Open'); v.gone(ask); t.ok('it opens', wait(lambda: any(NAME in x for x in titles()), 40), titles()); v.window(NAME); t.ok('its name is in the menu bar and the Dock', v.sees(NAME, part='bar') and v.sees(NAME + '*', part='dock'), v.texts(part='bar'))
+        t.ok('its profile is in the folder of the application', '.xevyron' in sh('ls -a ' + data) and not re.search(r'\.(xevyron|mozilla|cache)\b', sh('ls -a /home')), sh('ls -a %s /home' % data)); first, rest = denied(v)
+        t.eq('it is denied what it has not asked for', first, 'system'); t.ok('and the processes for pages everything but sound and compiling', 'network, files, programs, system, outside' in rest, rest); t.ok('none of the others has more than the first', rest and all('system' in x and 'programs' in x for x in rest), rest); time.sleep(3); t.shot(v, 'firefox-first')
+        v.key('alt-f4'); quiet = lambda: denied(v) == (None, set());
+        if not wait(quiet, 4): v.key('ret')
+        t.ok('closing the window ends all of it', wait(quiet, 15), sh('ps -d'))
+        profile = re.search(r'(?m)^Path=(.*?)\r?$', sh('cat %s/.xevyron/%s/profiles.ini' % (data, NAME.lower()))); at = '%s/.xevyron/%s/%s/user.js' % (data, NAME.lower(), profile[1] if profile else 'none'); sh('echo \'%s\' > %s' % (PREFS.decode().strip(), at)); v.send('httpd 8000 /home/www > /dev/null &\n'); time.sleep(.5)
+        def visit(what): v.sh('open %s %s >> /tmp/v.log 2>&1' % (ID, what))
+        def checked(what):
+            """Everything that the page tries in itself"""
+            if not t.ok(what + ': the page comes to its end', wait(lambda: 'CHECK end' in sh('grep CHECK /tmp/v.log'), 60), sh('tail -n 20 /tmp/v.log')): return
+            said = dict((m[1], (m[0], m[2])) for m in re.findall(r'CHECK (\w+) (\w+): ([^\r\n]*)', sh('grep CHECK /tmp/v.log'))); bad = {n: said.get(n, 'it said nothing') for n in CHECKS if said.get(n, ('',))[0] != 'ok'}; t.eq(what, bad, {})
+        visit('http://localhost:8000/page.html'); checked('a page from a server, all checks'); t.ok('its process reaches nothing', 'network, files, programs, system, outside' in denied(v)[1], denied(v))
+        n = len(v.windows()); visit('http://localhost:8000/two.html'); t.ok('a second start opens its page in the browser that is running', wait(lambda: any('Second' in x for x in titles()), 15), titles()); t.eq('in the same window', len(v.windows()), n); t.eq('and ends', sh('ps -d').count('without system\n'), 1)
+        visit('/home/note.html'); t.ok('a file of the user', wait(lambda: any('Note' in x for x in titles()), 15), titles()); t.ok('is read by a process of its own', 'network, programs, system' in denied(v)[1], denied(v)); t.shot(v, 'firefox-installed')
+        sh('open /home/sheet.pdf'); t.ok('a PDF file opens in it', wait(lambda: any('sheet.pdf' in x for x in titles()), 15), titles()); w = v.window(NAME); red = lambda: sum(p == (255, 0, 0) for p in picture(v.shot(os.path.join(TMP, 'firefox-pdf-%d.png' % v.p.pid))).crop((w['x'], w['y'] + 120, w['x'] + w['w'], w['y'] + w['h'])).resize((320, 160), 0).getdata()); t.ok('and shows its page', wait(lambda: red() > 200, 10), red())
+        v.click(w['x'] + w['w'] - 24, w['y'] + 63); time.sleep(1.2); v.key('up'); v.key('up'); time.sleep(.3); v.key('ret'); time.sleep(1); v.click(w['x'] + w['w'] - 265, w['y'] + 344); about = v.window('About ' + NAME); time.sleep(1); im = picture(t.shot(v, 'firefox-about')); low = im.crop((about['x'] + 40, about['y'] + about['h'] - 34, about['x'] + about['w'] - 40, about['y'] + about['h'] - 4)); t.ok('it says about itself what it is, down to the last line, that it does not come from Mozilla', 300 < sum(min(p) > 150 for p in low.getdata()) < 6000 and about['w'] < 900, (about, sum(min(p) > 150 for p in low.getdata()))); v.key('alt-f4'); v.gone('About ' + NAME)
+        t.eq('without a crash', crashes(v), [])
+        v.key('ctrl-shift-w'); time.sleep(1.5)
+        if not quiet(): v.key('ret')
+        t.ok('it ends', wait(quiet, 15), sh('ps -d')); sh('echo %s=files >> /home/.config/permissions.conf; rm /tmp/v.log' % ID); visit('http://localhost:8000/page.html'); checked('without the permission for files, all checks'); first, _ = denied(v); t.eq('the user has taken that away from it', first, 'files, system'); t.eq('without a crash there too', crashes(v), [])
+        sh('kill %s; sleep 2' % re.search(r'(?m)^ *(\d+) .* %s  without files, system' % NAME.lower(), sh('ps -d'))[1]); sh('xpkg remove %s' % ID); t.ok('removed', 'org' not in sh('xpkg list')); v.close(); discard(img)

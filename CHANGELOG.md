@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.21 (2026-12-27)
+
+Firefox becomes an application like any other, with a name, a picture and limited rights, and its pages are locked in. It is still **not a finished browser here**: letters of many writing systems are missing, and nobody but us has examined the sandbox. It has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Vulpes**, a package made from the source of Firefox. It has a name of its own because Mozilla does not allow a changed Firefox to be called Firefox. It keeps its data in the folder of the application, and a second start opens its page in the browser that is running. A double click on a **PDF file** opens it there, the first program here that shows them; `.html` files still open in the Web Viewer. `python tools/mozilla_large.py pack` makes it.
+- **A sandbox** around the processes for pages: they reach no file, no network and no other program, only what the first process hands them. [docs/PORTING.md](docs/PORTING.md#the-sandbox) says what each process may do and where the limits are.
+- **`XEV_DENY_OUTSIDE`** and `posix_spawnattr_setdeny_np` in `<spawn.h>`: every program can take rights away from the parts it starts.
+- **`ps -d`** shows what each process is denied.
+- **`python tools/test.py confined`** and **`firefox_package`** check all this.
+
+### Changed
+
+- An application without the permission `files` can see that the folder above its own exists, as programs do that make their folders step by step. What else is in it stays hidden.
+- A program that is denied something may now end the programs it has started itself, and still no others.
+
+### Fixed
+
+- Without the permission `files`, an application could not make folders inside its own step by step; the storage of pages in Vulpes needs that.
+- With five permissions, the texts in the window that installs a package lay over each other.
+- Windows of Firefox with the usual title bar were 40 points too low, so the last line in some of them was cut off.
+
+Programs made for older versions run unchanged.
+
 ## 0.20 (2026-12-27)
 
 Firefox plays H.264, the format of most films on the web. It is still **not a finished browser here**: a sandbox is missing, and letters of many writing systems. It is not part of the system and in no package. Apart from its version number the system itself is the same as in 0.19.

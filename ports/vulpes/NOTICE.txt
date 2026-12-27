@@ -1,0 +1,19 @@
+Vulpes for Xevyron OS
+
+This package contains the work of several projects:
+
+  Firefox       the browser, version 153.9.0, https://www.mozilla.org. Mozilla Public License, version 2.0. The text follows below. The licences of the parts that
+                Mozilla has taken from others are in the program itself, at the address about:license.
+                The source is the archive that Mozilla has published for this version, with the changes in third_party/config/mozilla/mozilla.patch.
+  FFmpeg        decodes H.264: libavcodec, libswresample and libavutil, version 9.1, https://ffmpeg.org
+                GNU Lesser General Public License, version 2.1 or later. The text follows below. Unchanged files of the release.
+  Inter         the typeface, SIL Open Font License, see fonts/OFL.txt
+  Xevyron OS    what connects all of it with the system, and the library of the system.
+                For your own use you may change this program, compile it again with another version of FFmpeg, and examine it for that purpose.
+
+What is ours, the changes to Firefox, and the tools that compile and link all of it are at https://github.com/Jakl201/xevyronOS under the tag of the version
+this package came with: ports/vulpes, third_party/config/mozilla, third_party/ffmpeg, tools/mozilla_large.py.
+
+Neither Mozilla nor FFmpeg has checked or approved this port. Firefox and Mozilla are trademarks of the Mozilla Foundation; this program is not called Firefox
+because it is not the Firefox that Mozilla publishes. To web pages it says that it is Firefox, as other browsers made from this source do: pages decide by that
+which way of writing them it understands.

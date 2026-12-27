@@ -125,7 +125,7 @@ QEMU forgives much that hardware does not. These parts exist only for real compu
 
 | Part | Task |
 |---|---|
-| Kernel | Every process has a user (`uid`), abilities (`CAP_*`) and a list of what it is denied (`DENY_*`). It passes them on to everything it starts; nobody can get rid of a denial. |
+| Kernel | Every process has a user (`uid`), abilities (`CAP_*`) and a list of what it is denied (`DENY_*`). It passes them on to everything it starts; nobody can get rid of a denial. `DENY_OUTSIDE` leaves a process only what it is handed: it is the sandbox for the pages of the browser. |
 | NovaFS, `/tmp` | Every file has an owner, a group and rights for reading, writing and running |
 | `/etc/passwd`, `/etc/shadow` | Accounts; passwords as PBKDF2 with SHA-256, 60,000 rounds, readable by the system only |
 | `init` | Starts services, and the logins on the screen and on the serial line |
@@ -336,7 +336,8 @@ The player Cinema uses this as its clock. One thread reads the file into two que
 - **Crash tests** kill the virtual machine while it is writing, then check the disk from outside and after restarting.
 - **Memory and local sockets** (`mapping`, `usb_mapping`): one program from two compilers, on NovaFS, in `/tmp` and on four kinds of USB sticks; several threads that change the protection of memory while others read it; a power cut and a stick that is pulled out while files are in memory; sockets that contain each other.
 - **Fuzz tests** make random system calls with hostile arguments and start damaged programs.
-- **Firefox** (`firefox`, `firefox_windows`, `firefox_sound`, `firefox_films`), where it has been built: a page that checks itself from inside, a page that says what arrives when mouse and keyboard are used, a recording of the sound card while a page plays sounds and a film, and a page that plays H.264 in all the ways pages use it.
+- **Firefox** (`firefox`, `firefox_windows`, `firefox_sound`, `firefox_films`, `firefox_package`), where it has been built: a page that checks itself from inside, a page that says what arrives when mouse and keyboard are used, a recording of the sound card while a page plays sounds and a film, a page that plays H.264 in all the ways pages use it, and the package, from the double click to removing it.
+- **Denials** (`confined`): a program starts itself with different denials and says what still works.
 - **Old faults** (`old_faults`, kernel self-test `mouse`) are faults that were fixed once and that other tests would notice only by chance.
 - **Sound tests** record what the sound card plays and take it apart into frequencies.
 

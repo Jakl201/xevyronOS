@@ -134,6 +134,8 @@ struct spawn_fd { i32 from, to; }; /* descriptor of the caller, and which one it
 #define DENY_SPAWN  8
 #define DENY_SYSTEM 16          /* switching off, keyboard layout, volume */
 #define DENY_CODE   32          /* running code it has made or loaded itself */
+#define DENY_OUTSIDE 64         /* whatever it was not handed: it opens nothing but the folder it was started from and what is part of the system, only to read, and
+                                 * reaches no other program. For the parts of a program that handle what strangers have made. Brings DENY_FILES with it */
 struct cred { u32 uid, gid, caps, deny, ruid, pad; char home[128]; }; /* ruid: who has started a program with S_SETUID */
 
 /* SYS_limit: which, new value or LIMIT_KEEP -> the old one, 0 = no limit. Is passed on; only uid 0 can raise it again */
@@ -171,7 +173,8 @@ struct procinfo {
     i32 pid, ppid;
     u32 state, threads, uid, stopped;
     u64 cpu_ns, mem_bytes, start_ns;
-    char name[32];
+    char name[30];
+    u16 deny;                   /* DENY_* */
 };
 struct sysinfo {
     u64 mem_total, mem_free, kheap_bytes, uptime_ns, idle_ns, ctx_switches, interrupts, syscalls;
