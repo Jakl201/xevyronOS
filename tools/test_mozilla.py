@@ -1,6 +1,6 @@
 """Tests of SpiderMonkey, the engine for scripts in Firefox, of NSPR, the layer below its network, of NSS, its cryptography, and of the whole program, inside the system. These groups exist only where
 `python tools/mozilla.py --test`, `--nspr` and `--nss` and `python tools/mozilla_large.py build` have built them; the source is not part of this project. They take a sample of Mozilla's own tests. All of them: python tools/mozilla_tests.py jit, js, test262, nspr and nss."""
-import os, re
+import os, random, re, struct
 from testkit import *
 from test_users import login
 from test_developer import with_files
@@ -78,6 +78,36 @@ if os.path.exists(mozilla.HOME + mozilla.Nss.places[False] + '/bin/ssl_gtest.elf
 
 FIREFOX = mozilla.HOME + '/large/dist/firefox'
 CHECKS = 'visits loop wasm worker crypto database texts svg png jpeg webp frame animation sound kinds film fetch'.split() # in tools/firefox.html
+def crashes(v):
+    """The reports about crashed programs in this machine, and what the kernel said. Firefox writes to the same terminal at any time, also into the echo of a command, so not everything that comes back is a report: they are known by their names"""
+    return re.findall(r'[\w.-]+-\d{8}-\d{6}\.txt', v.sh('ls /var/crash/1000 2> /dev/null | cat')) + re.findall(r'[^\r\n]*segfault[^\r\n]*', v.log.decode(errors='replace'))
+
+def pieces(data, kind, seconds=.5):
+    """One track of an MP4 file ('vide' or 'soun') the way streaming sites send it: a head without samples, then pieces of half a second -> list of bytes"""
+    def boxes(p, e):
+        while p < e: n, k = struct.unpack('>I4s', data[p:p + 8]); yield k, p + 8, p + n; p += n
+    def inside(at, *path):
+        for k in path: at = next((a, z) for n, a, z in boxes(*at) if n == k)
+        return at
+    get = lambda at: data[at[0]:at[1]]; box = lambda k, *x: struct.pack('>I4s', 8 + sum(map(len, x)), k) + b''.join(x); full = lambda k, f, *x: box(k, struct.pack('>I', f), *x); ints = lambda *v: struct.pack('>%dI' % len(v), *v)
+    moov = inside((0, len(data)), b'moov'); trak = next((a, z) for n, a, z in boxes(*moov) if n == b'trak' and get(inside((a, z), b'mdia', b'hdlr'))[8:12] == kind.encode()); stbl = inside(trak, b'mdia', b'minf', b'stbl')
+    def table(name, width): # the numbers of a table, in rows
+        try: x = get(inside(stbl, name))
+        except StopIteration: return []
+        v = struct.unpack('>%dI' % ((len(x) - 8) // 4), x[8:]); return [v[i:i + width] for i in range(0, len(v), width)]
+    sizes = [r[0] for r in table(b'stsz', 1)[1:]]; chunks = [r[0] for r in table(b'stco', 1)]; runs = table(b'stsc', 3); times = [d for n, d in table(b'stts', 2) for _ in range(n)]; later = [d for n, d in table(b'ctts', 2) for _ in range(n)] or [0] * len(sizes); keys = {r[0] - 1 for r in table(b'stss', 1)} or set(range(len(sizes)))
+    places = []; k = 0
+    for c, at in enumerate(chunks, 1):
+        for _ in range([n for first, n, _ in runs if first <= c][-1]): places.append(at); at += sizes[k]; k += 1
+    scale = struct.unpack('>I', get(inside(trak, b'mdia', b'mdhd'))[12:16])[0]; keep = lambda *path: box(path[-1], get(inside(trak, *path))); mvhd = bytearray(get(inside(moov, b'mvhd'))); mvhd[16:20] = bytes(4); tkhd = bytearray(get(inside(trak, b'tkhd'))); tkhd[20:24] = bytes(4); number = struct.unpack('>I', tkhd[12:16])[0]; mdhd = bytearray(get(inside(trak, b'mdia', b'mdhd'))); mdhd[16:20] = bytes(4)
+    out = [box(b'ftyp', b'isom', ints(512), b'isomiso5') + box(b'moov', box(b'mvhd', mvhd), box(b'trak', box(b'tkhd', tkhd), box(b'mdia', box(b'mdhd', mdhd), keep(b'mdia', b'hdlr'), box(b'minf', keep(b'mdia', b'minf', b'vmhd' if kind == 'vide' else b'smhd'), keep(b'mdia', b'minf', b'dinf'), box(b'stbl', box(b'stsd', get(inside(stbl, b'stsd'))), full(b'stts', 0, ints(0)), full(b'stsc', 0, ints(0)), full(b'stsz', 0, ints(0, 0)), full(b'stco', 0, ints(0)))))), box(b'mvex', full(b'trex', 0, ints(number, 1, 0, 0, 0))))]
+    at = first = 0
+    while first < len(sizes):
+        n = first; long = 0
+        while n < len(sizes) and long < seconds * scale: long += times[n]; n += 1
+        moof = lambda offset: box(b'moof', full(b'mfhd', 0, ints(len(out))), box(b'traf', full(b'tfhd', 0x20000, ints(number)), full(b'tfdt', 0, ints(at)), full(b'trun', 0x01000F01, ints(n - first, offset), *(ints(times[i], sizes[i], 0x02000000 if i in keys else 0x01010000, later[i]) for i in range(first, n)))))
+        out.append(moof(len(moof(0)) + 8) + box(b'mdat', *(data[places[i]:places[i] + sizes[i]] for i in range(first, n)))); at += long; first = n
+    return out
 if os.path.exists(FIREFOX + '/omni.ja'):
     def with_firefox(name, files):
         """A system with Firefox in the folder of the user, and files for the user"""
@@ -141,7 +171,7 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         v.press(':minimise', part='buttons'); says('out of sight', 'blur'); time.sleep(1); v.dock('Input*'); says('and back from the Dock', 'focus')
         v.key('ctrl-t'); tiles = X + 380, Y + 340, 720, 90; t.ok('a new tab with its page', wait(lambda: colors(*tiles) > 100, 20), colors(*tiles)); time.sleep(.5); v.drag(X + 190, Y - 62, X + 340, Y + 503, steps=14, pause=.06); wait(lambda: len(v.windows()) == 2, 10); t.eq('a tab pulled out of the window gets its own', len(v.windows()), 2)
         v.key('ctrl-l'); v.type('about:preferences\n'); t.ok('the settings', v.window('Settings', timeout=15)); t.shot(v, 'firefox-window'); v.key('ctrl-w'); t.ok('closing its only tab closes a window', v.gone('Settings')); says('the first window is active again', 'focus')
-        v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', v.sh('ls /var/crash/1000 2> /dev/null'), ''); v.close(); discard(img)
+        v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', crashes(v), []); v.close(); discard(img)
     @group(200, realtime=True)
     def firefox_sound(t):
         """What the sound card plays: other rates and one channel, left and right, stopping and going on, volume, sounds from a script, a film, and no sound card at all"""
@@ -152,7 +182,7 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         try: v.expect('SAID end', 90)
         except AssertionError as e: t.ok('the page comes to its end', False, str(e))
         time.sleep(.5); said = [x.strip() for x in re.findall(r'SAID ([^\r\n]*)', v.log.decode(errors='replace'))]; t.eq('nothing went wrong in the page', said[-1:], ['end']); tell = lambda w: next((x.split()[1:] for x in said if x.startswith(w + ' ')), ['0', '0'])
-        t.ok('nothing has crashed', b'segfault' not in v.log and not v.sh('ls /var/crash/1000 2> /dev/null'), said); v.close()
+        t.ok('nothing has crashed', not crashes(v), said); v.close()
         d = np.frombuffer(open(rec, 'rb').read()[44:], '<i2').reshape(-1, 2).astype(float); drops = open(lost, errors='replace').read().count('hda_audio_overrun'); discard(rec); discard(lost); step = 240
         loud = np.flatnonzero(np.abs(d[:len(d) // step * step]).max(1).reshape(-1, step).max(1) > 400); parts = [p * step / 48000 for p in np.split(loud, np.flatnonzero(np.diff(loud) > 20) + 1) if len(p)] # pieces of 5 ms, separated by at least 0.1 s of silence
         parts = [(p[0], p[-1] + .005) for p in parts]; short = lambda x: round(x, 3); cut = lambda p, a=.1, b=.1: d[int((p[0] + a) * 48000):int((p[1] - b) * 48000)]; power = lambda x: float(np.sqrt((x ** 2).mean())) if len(x) else 0
@@ -168,7 +198,7 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         if not t.ok('then a sound in two parts, one of a script, two at once and one of a film, and silence where it is muted', len(rest) == 5, (show, said)): discard(img); return
         one, two, own, both, film = rest; long = lambda p: p[1] - p[0]; a, b = [float(x.split()[1]) for x in said if x.startswith('stands')]
         t.ok('left and right', all(near(hz(cut(p)[:, c]), 440 + 440 * c, 3) for p in (one, two) for c in (0, 1)), [hz(cut(p)[:, c]) for p in (one, two) for c in (0, 1)]); t.ok('it is as loud as it should be', near(level(cut(one)), 1, .03), level(cut(one))); t.ok('half the volume is half as loud', near(level(cut(two)), .5, .02), level(cut(two)))
-        t.ok('the time Firefox tells is what has been heard: when it stops, only what the card already has comes after it', all(-.02 - drops * gone < x < .15 for x in (long(one) - a, long(one) + long(two) - b)), (long(one), a, long(one) + long(two), b, drops))
+        t.ok('the time Firefox tells is what has been heard: when it stops, only what has been handed over comes after it, 100 ms in the queue and 64 in the card', all(-.02 - drops * gone < x < .18 for x in (long(one) - a, long(one) + long(two) - b)), (long(one), a, long(one) + long(two), b, drops))
         cracks = [len(np.flatnonzero(np.diff(np.flatnonzero(np.r_[False, np.abs(np.diff(cut(p)[:, 0], 2)) > h, True])) > 480)) for p, h in ((one, 80), (two, 40))]; t.ok('no gap and no crack in it', sum(cracks) <= drops, (cracks, drops))
         t.ok('a sound that a script makes', tell('context') == ['48000', 'running'] and near(hz(cut(own)[:, 0]), 600, 3) and .95 - drops * gone < long(own) < 1.06 and near(level(cut(own)), 1, .03), (tell('context'), hz(cut(own)[:, 0]), long(own), level(cut(own))))
         x = cut(both)[:, 0]; f = np.abs(np.fft.rfft(x * np.hanning(len(x)))); at = lambda q: float(f[int((q - 5) * len(x) / 48000):int((q + 5) * len(x) / 48000) + 1].max() * 4 / len(x)); t.ok('two sounds at once, one of them in another rate', 1.4 - drops * gone < long(both) < 1.7 and at(500) > 8000 and at(700) > 8000 and at(600) < 1500, (long(both), at(500), at(600), at(700)))
@@ -176,4 +206,17 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True); v.sh('true'); v.send('/home/firefox/firefox --headless --profile /home/p file:///home/page.html &\n')
         try: v.expect(r'SAID (film|end)', 60)
         except AssertionError as e: t.ok('without a sound card the page goes on', False, str(e))
-        t.ok('without a sound card nothing crashes', b'segfault' not in v.log and not v.sh('ls /var/crash/1000 2> /dev/null'), v.log[-1500:].decode(errors='replace')); v.close(); discard(img)
+        t.ok('without a sound card nothing crashes', not crashes(v), v.log[-1500:].decode(errors='replace')); v.close(); discard(img)
+    @group(200)
+    def firefox_films(t):
+        """H.264 with the FFmpeg of Cinema: whole films, jumping to a place, pieces as streaming sites send them, also with another size in the middle, three at once, the sound, and films that are damaged"""
+        film, small = beside('media/film.mp4'), beside('media/small.mp4'); r = random.Random(7); at = film.index(b'mdat'); broken = bytearray(film)
+        for _ in range(400): broken[at + 3000 + r.randrange(150000)] = r.randrange(256)
+        parts = {'v': pieces(film, 'vide'), 'a': pieces(film, 'soun'), 's': pieces(small, 'vide')}; page = beside('firefox-films.html').replace(b'<script>', b'<script>const PIECES = {v: %d, a: %d, s: %d};' % tuple(len(parts[k]) for k in 'vas'), 1)
+        img = with_firefox('firefox_films', {'page.html': page, 'film.mp4': film, 'small.mp4': small, 'broken.mp4': bytes(broken), 'cut.mp4': small[:len(small) // 2], 'p/user.js': PREFS + b'user_pref("security.fileuri.strict_origin_policy", false);\nuser_pref("media.autoplay.default", 0);\n', **{'%s%d.mp4' % (k, i): x for k, l in parts.items() for i, x in enumerate(l)}})
+        v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True); v.sh('chmod 755 /home/firefox/firefox'); v.send('/home/firefox/firefox --headless --profile /home/p file:///home/page.html &\n')
+        try: v.expect('CHECK end', 120)
+        except AssertionError as e: t.ok('the page comes to its end', False, str(e))
+        said = dict((m[1], (m[0], m[2])) for m in re.findall(r'CHECK (\w+) (\w+): ([^\r\n]*)', v.log.decode(errors='replace')))
+        for n in 'kinds whole place pieces together sound broken'.split(): t.ok('page: ' + n, said.get(n, ('',))[0] == 'ok', said.get(n, 'it said nothing'))
+        t.ok('nothing has crashed', not crashes(v), said); v.close(); discard(img)

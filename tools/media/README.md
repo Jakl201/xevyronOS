@@ -1,10 +1,11 @@
 # Films for the tests
 
-Short and small, made for Xevyron OS out of drawn patterns and computed tones; nothing in them comes from elsewhere. The groups `cinema_*` in `tools/test_ports.py` play them.
+Short and small, made for Xevyron OS out of drawn patterns and computed tones; nothing in them comes from elsewhere. The groups `cinema_*` in `tools/test_ports.py` play them, and `firefox_sound` and `firefox_films` in `tools/test_mozilla.py` some of them.
 
 | File | Contents |
 |---|---|
 | `film.mp4` | H.264 and AAC, 2 seconds, 50 pictures |
+| `small.mp4` | the same with 320 × 180 points, in the profile "High" |
 | `flash.mp4` | MPEG-4 and AAC, 8 seconds: at every full second the picture becomes white and a tone of 880 Hz is heard, both for 0.12 seconds |
 | `old.wmv` | the first 3 seconds of it as WMV and WMA |
 | `beeps.mp3` | the first 2 seconds of its sound |

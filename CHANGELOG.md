@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.20 (2026-12-27)
+
+Firefox plays H.264, the format of most films on the web. It is still **not a finished browser here**: a sandbox is missing, and letters of many writing systems. It is not part of the system and in no package. Apart from its version number the system itself is the same as in 0.19.
+
+### Added
+
+- **H.264 for Firefox** with the FFmpeg that Cinema uses: whole films and the pieces that streaming sites send, also when the size changes in the middle. `python tools/mozilla_large.py build` links it in; `python build.py` has to run before. HEVC and protected films (DRM) are not possible.
+- **`python tools/test.py firefox_films`** plays such films, jumps to places in them, plays three at once and damaged ones, and compares colors.
+
+### Fixed
+
+- **Short gaps in the sound of Firefox** when the computer under the virtual machine was busy. Firefox asks for a reserve of 100 ms and got 43; now it gets all of it. After stopping, a sound can be heard for up to 164 ms instead of 107.
+
+Programs made for older versions run unchanged.
+
 ## 0.19 (2026-12-27)
 
 Firefox can be heard. It is still **not a finished browser here**: H.264 and a sandbox are missing. It is not part of the system and in no package. Apart from its version number the system itself is the same as in 0.18.
