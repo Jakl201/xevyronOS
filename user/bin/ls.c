@@ -19,6 +19,11 @@ static void rights(const char *path, const struct dirent *d) { /* drwxr-xr-x own
     if (account_find(NULL, st.uid, &a)) strlcpy(who, a.name, sizeof who); else snprintf(who, sizeof who, "%u", st.uid);
     printf("%s %-8s", m, who);
 }
+static int chars(const char *s) { /* a letter may have several bytes */
+    int n = 0;
+    while (utf8_next(&s)) n++;
+    return n;
+}
 static void show(const char *dir, const struct dirent *d, bool color, int width) {
     const char *c = d->type == FT_DIR ? "\033[1;34m" : d->type == FT_CHAR ? "\033[1;33m" : "";
     if (lng) {
@@ -30,7 +35,7 @@ static void show(const char *dir, const struct dirent *d, bool color, int width)
         printf(" %10lu  %04d-%02d-%02d %02d:%02d  ", d->size, t.year, t.mon, t.day, t.hour, t.min);
     }
     printf("%s%s%s", color ? c : "", d->name, color && *c ? "\033[0m" : "");
-    if (width) printf("%*s", width - (int)strlen(d->name), "");
+    if (width) printf("%*s", width - chars(d->name), "");
 }
 static int list(const char *p) {
     struct stat st;
@@ -50,7 +55,7 @@ static int list(const char *p) {
     while (readdir(fd, &d) == 1) {
         if (d.name[0] == '.' && !all) continue;
         if (n == cap) v = realloc(v, (size_t)(cap = cap ? cap * 2 : 32) * sizeof d);
-        w = MAX(w, (int)strlen(d.name));
+        w = MAX(w, chars(d.name));
         v[n++] = d;
     }
     close(fd);

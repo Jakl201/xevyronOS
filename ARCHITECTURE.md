@@ -17,7 +17,7 @@ About 43,000 lines of C with some x86-64 assembly, and 8,100 lines of Python for
 | `sdk/` | What developers get: headers of the C library, templates, examples |
 | `docs/` | Documentation for developers, pictures |
 | `rootfs/` | Files for the disk: help pages, lists of applications and commands |
-| `assets/fonts` | The two typefaces as outlines, with their licence |
+| `assets/fonts` | The two typefaces as outlines, with their licence; `-more` are the Greek, Cyrillic, Romanian and Vietnamese letters |
 | `tools/` | Builders for disk and ISO image, host implementation and checker of NovaFS, virtual machine control, tests, models of a USB controller, of network and Wi-Fi adapters and of drives, access points, and of the kernel for the installer |
 
 ## Booting
@@ -299,7 +299,7 @@ Eight styles differ in blur, tint and edge: menus, panels, Dock, sidebars, contr
 There are no picture files in the system. Text, symbols, icons and wallpapers are outlines or formulas, so they are sharp at every size.
 
 - `raster.c` fills outlines with exact coverage of each pixel. Rounded corners have continuous curvature.
-- `text.c` renders the two typefaces on demand, with quarter-pixel positions, kerning and a cache. `tools/fontimport.py` and `tools/novafont.py` turn the original fonts into the format of Xevyron OS; `tools/truefont.py` writes the same outlines as TrueType files for programs from elsewhere.
+- `text.c` renders the two typefaces on demand, with quarter-pixel positions, kerning and a cache. `tools/fontimport.py` and `tools/novafont.py` turn the original fonts into the format of Xevyron OS; `tools/truefont.py` writes the same outlines as TrueType files for programs from elsewhere. `tools/typefaces.py` fetches Noto, from which some of the letters come and which the browser brings along whole.
 - `icons.c` holds line symbols and colour icons as short path descriptions, `wallpaper.c` computes four wallpapers in a light and a dark version.
 
 ### Toolkit and menus

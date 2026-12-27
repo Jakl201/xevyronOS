@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.22 (2026-12-27)
+
+Letters from most of the world: in the system Greek and Cyrillic, in Vulpes, the browser made from the source of Firefox, 26 writing systems and emoji. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Greek, Cyrillic, Romanian and Vietnamese letters** in all seven faces of the system: in names of files, in the Text Editor, in the Terminal, everywhere.
+- **Typefaces for 26 writing systems in Vulpes**, from Arabic to Tibetan, with letters that join and change as they should; one with serifs and real italics; Chinese characters as the language of the page writes them; and emoji in color. The package grows from 223 to 275 MB.
+- **`python tools/typefaces.py fetch`** downloads these typefaces, 56 files of Noto, and compares their checksums. They are not in the repository.
+- **`python tools/test.py letters`** and **`firefox_letters`** check all this.
+
+### Changed
+
+- Pages that ask for no typeface, or for one with serifs, appear in Noto Serif in Vulpes, as such pages do in other browsers.
+
+### Fixed
+
+- `ls` made uneven columns when a name had an umlaut or another letter of several bytes.
+- The notice in the package of Vulpes named a typeface that is not in it, and not those that are.
+
+There is no way yet to type anything but Latin letters, except by inserting it. Programs made for older versions run unchanged.
+
 ## 0.21 (2026-12-27)
 
 Firefox becomes an application like any other, with a name, a picture and limited rights, and its pages are locked in. It is still **not a finished browser here**: letters of many writing systems are missing, and nobody but us has examined the sandbox. It has to be built from Mozilla's source and is not part of the system.

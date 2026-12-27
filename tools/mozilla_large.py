@@ -15,7 +15,7 @@ Mozilla's own reader for moz.build is used (python/mozbuild in the sources); onl
 The report of check is in firefox/large/check.txt (for people) and check.json."""
 import collections, concurrent.futures, glob, io, json, os, pickle, re, shutil, subprocess, sys, time, types
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
-import build, mozilla as M, packages, truefont, xevcc
+import build, mozilla as M, packages, truefont, typefaces, xevcc
 SRC, OBJ = M.SRC, M.HOME + '/large'
 PORT = 'ports/vulpes'
 NSS, NSPR = M.HOME + '/nss', M.HOME + '/nspr' # both are built already, and count as libraries of the system here
@@ -193,7 +193,7 @@ def generate():
     for to, p, name in got['exports']:
         if os.path.exists(p): M.write(M.norm('%s/%s/%s' % (inc, to, name)), open(p, 'rb').read())
         else: gone.append(p)
-    truefont.write(OBJ + '/dist/bin/fonts') # Firefox looks there; without a single typeface it does not start
+    letters()
     M.write(OBJ + '/generate.txt', '\n'.join('=== %s\n%s' % x for x in sorted(wrong.items())) + '\n=== headers that are missing\n' + '\n'.join(sorted(gone)) + '\n'); json.dump(sorted(late), open(OBJ + '/cbindgen.json', 'w'))
     print('made in %.0f s. Headers to hand out that are missing: %d%s' % (time.time() - t0, len(gone), '' if have else '; %d jobs need cbindgen (cargo install cbindgen), which is not here' % len(blocked)))
     for n, r in sorted(wrong.items())[:40]: print('  %s: %s' % (n, [l for l in r.splitlines() if l.strip()][-1][:200]))
@@ -320,9 +320,17 @@ def package():
     packages.pack([('app.conf', read(PORT + '/app.conf').replace(b'@VERSION@', version.encode()), 0), (exe, read(at + 'firefox'), 1), ('icon.png', read(PORT + '/icon.png'), 0), ('LICENSE.txt', note.encode(), 0)] + [(n, read(at + n), 0) for n in names if n not in ('firefox', 'precomplete')], out)
     print('%s, %.1f MB' % (out, os.path.getsize(out) / 1e6))
 
+def letters():
+    """The typefaces. Firefox looks in this folder, and without a single one it does not start: those of the system, Mozilla's emoji, and Noto for other writing systems"""
+    to = OBJ + '/dist/bin/fonts'; shutil.rmtree(to, ignore_errors=True); truefont.write(to); shutil.copyfile(SRC + '/browser/fonts/TwemojiMozilla.ttf', to + '/TwemojiMozilla.ttf'); noto = typefaces.fonts()
+    if not noto: print('without Noto, so most writing systems will be boxes: python tools/typefaces.py fetch'); return
+    for p in noto: shutil.copyfile(p, to + '/' + os.path.basename(p))
+    whose = {}
+    for p in noto: n = typefaces.names(p); whose.setdefault(n[0].strip(), set()).add(re.sub(r' CJK JP$', ' CJK', n.get(16) or n[1]))
+    M.write(to + '/OFL-Noto.txt', '\n'.join('%s\n  %s' % (', '.join(sorted(v)), k) for k, v in sorted(whose.items())) + '\n\n' + open(typefaces.HOME + '/LICENSE', encoding='utf-8').read())
 def pack():
     """Puts the files beside the program, first one by one into dist/bin, then as Mozilla ships them, most of them inside omni.ja, into dist/firefox"""
-    got = described(); from mozpack.copier import FileCopier; from mozpack.manifests import InstallManifest; from mozbuild.preprocessor import Preprocessor; t = time.time(); n = 0; bad = []
+    letters(); got = described(); from mozpack.copier import FileCopier; from mozpack.manifests import InstallManifest; from mozbuild.preprocessor import Preprocessor; t = time.time(); n = 0; bad = []
     for base in sorted(got['install']):
         if '/gmp-' in base or base.endswith('/gtest'): continue # plugins for protected films, which are programs of their own; Mozilla's tests
         c = FileCopier(); InstallManifest(OBJ + '/faster/install_' + base.replace('/', '_')).populate_registry(c, defines_override={**DEFINES, 'AB_CD': 'en-US'}, link_policy='copy')

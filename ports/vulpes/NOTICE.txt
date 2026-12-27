@@ -7,7 +7,9 @@ This package contains the work of several projects:
                 The source is the archive that Mozilla has published for this version, with the changes in third_party/config/mozilla/mozilla.patch.
   FFmpeg        decodes H.264: libavcodec, libswresample and libavutil, version 9.1, https://ffmpeg.org
                 GNU Lesser General Public License, version 2.1 or later. The text follows below. Unchanged files of the release.
-  Inter         the typeface, SIL Open Font License, see fonts/OFL.txt
+  Typefaces     Xevyron Sans and Xevyron Mono, made from Aileron (CC0), JetBrains Mono and Noto: SIL Open Font License, see fonts/OFL.txt
+                Noto, for other writing systems: SIL Open Font License, see fonts/OFL-Noto.txt. Unchanged files.
+                Twemoji Mozilla, the emoji: pictures by Twitter, Inc and other contributors, CC-BY 4.0. Its text is at about:license as well.
   Xevyron OS    what connects all of it with the system, and the library of the system.
                 For your own use you may change this program, compile it again with another version of FFmpeg, and examine it for that purpose.
 

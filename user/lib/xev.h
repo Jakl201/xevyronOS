@@ -6,7 +6,7 @@
 #define XEV_H
 #include <xevyron/abi.h>
 #include <xevyron/string.h>
-#define XEV_VERSION_NUMBER 21                               /* 0.21: 1000 for each whole, 1 for each step behind the point. build.py compares it with XEV_VERSION */
+#define XEV_VERSION_NUMBER 22                               /* 0.22: 1000 for each whole, 1 for each step behind the point. build.py compares it with XEV_VERSION */
 
 /* ---- raw system calls ---- */
 #ifdef XEV_MODEL /* the program runs on the computer it was compiled on, and the tests play the kernel: tools/hwmodel/program.c */

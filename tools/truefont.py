@@ -6,7 +6,7 @@ import os, shutil, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import novafont
 
-NOTICE = 'Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono). Changed for Xevyron OS. Letters of the sans face: Aileron by Sora Sagano, CC0.'
+NOTICE = 'Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono). Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic). Changed for Xevyron OS. Letters of the sans face: Aileron by Sora Sagano, CC0.'
 LICENCE = 'This Font Software is licensed under the SIL Open Font License, Version 1.1. This license is available with a FAQ at: https://scripts.sil.org/OFL'
 FACES = {'light': ('Xevyron Sans', 'Light', 300), 'regular': ('Xevyron Sans', 'Regular', 400), 'medium': ('Xevyron Sans', 'Medium', 500), 'semibold': ('Xevyron Sans', 'SemiBold', 600),
          'bold': ('Xevyron Sans', 'Bold', 700), 'mono': ('Xevyron Mono', 'Regular', 400), 'monobold': ('Xevyron Mono', 'Bold', 700)}

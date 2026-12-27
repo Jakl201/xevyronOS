@@ -117,7 +117,7 @@ def main():
 
     import novafont
     fonts = {k: os.path.join(root, 'sys/fonts', k + '.nvf') for k in novafont.FACES}
-    fsrc = ['tools/novafont.py', 'assets/fonts/sans.json', 'assets/fonts/mono.json']
+    fsrc = ['tools/novafont.py'] + ['assets/fonts/%s.json' % n for n in ('sans', 'mono', 'sans-more', 'sans-more-bold', 'mono-more', 'mono-more-bold')]
     if b.stale(gen + '/font8x16.h', fsrc) or any(b.stale(p, fsrc) for p in fonts.values()):
         open(gen + '/font8x16.h', 'w').write(novafont.kernel_header())
         for k, p in fonts.items(): open(p, 'wb').write(novafont.pack(novafont.FACES[k]()))

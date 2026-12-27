@@ -2,6 +2,7 @@
 
   sans: Aileron (CC0), with heavier weights, accented letters and symbols added here
   mono: JetBrains Mono (OFL 1.1), whose thin cut is brought to regular and bold weight
+  both: Greek, Cyrillic, Romanian and Vietnamese letters from Noto Sans and Noto Sans Mono (OFL 1.1), brought to the size and weight of the others
 Weights are made by moving every outline point outwards along the bisector of its neighbours."""
 import json, math, os, struct
 
@@ -65,7 +66,15 @@ def mark(kind, cx, y, w, dot):
     if kind == 'ced': return [stroke([(cx+8, 10), (cx-14, -62), (cx+38, -78), (cx+62, -122), (cx+30, -168), (cx-60, -172)], w*.8)]
     if kind == 'ogon': return [stroke([(cx+90, 10), (cx+40, -60), (cx+40, -130), (cx+110, -160)], w*.8)]
 
-def sans(ex, ey):
+def more(G, name, e, xh, cap, wide=True):
+    """Adds the letters of Noto that are not there yet. e: how far their outlines move outwards, so that the stems are as wide as those of the other letters"""
+    j = load(name); low, high = xh/j['xheight'], cap/j['capheight']; new = {}
+    for c, (adv, cs) in j['glyphs'].items():
+        if c in G and not 0x370 <= c < 0x530: continue                  # but all of Greek from one hand, also the letters that are signs elsewhere
+        k = high if chr(c).isupper() else low; s = k if wide else 1; r = embolden(move(cs, 0, 0, s, k), e, e*.6); h = 1 - 2*e*.6/xh
+        new[c] = (adv*s + e*1.5, move(r, e*.75, e*.6*h, 1, h)) if wide else (adv, move(r, 0, e*.6*h, 1, h))
+    G.update(new); return {p: v for p, v in j['kern'].items() if p[0] in new and p[1] in new}
+def sans(ex, ey, noto):
     import unicodedata
     j = load('sans'); m = load('mono'); G = {}; xh, cap = j['xheight'], j['capheight']
     k = xh/(xh+2*ey)
@@ -94,17 +103,18 @@ def sans(ex, ey):
         q = move(embolden(cs, e2, e2*.9), 0, 0, s, s); x0, _, x1, _ = bbox(q)
         G[c] = (x1-x0+110, move(q, 55-x0, 0))
     G[0xA0] = G[32]; G[0x2009] = (G[32][0]*.55, []); G[0x2022] = (420, [circle(210, 300, 95+ex*.5)])
-    kern = {p: v for p, v in j['kern'].items()}
+    kern = {**more(G, *noto, xh, cap), **j['kern']}
     return dict(glyphs=G, kern=kern, asc=970, desc=-230, xh=xh, cap=round((cap+2*ey)*k), mono=0)
-def mono(e):
+def mono(e, noto):
     m = load('mono'); xh = m['xheight']; ey = e*.92; k = xh/(xh+2*ey); G = {}
     kx = 1 - e*.0009
     for c, (adv, cs) in m['glyphs'].items(): G[c] = (600, move(embolden(cs, e, ey), 300*(1-kx), ey*k, kx, k))
-    G[32] = G[0xA0] = (600, [])
+    G[32] = G[0xA0] = (600, []); more(G, *noto, xh, m['capheight'], False)
     return dict(glyphs=G, kern={}, asc=1020, desc=-300, xh=xh, cap=round((m['capheight']+2*ey)*k), mono=600)
 
-FACES = {'light': lambda: sans(-13, -11), 'regular': lambda: sans(4, 2), 'medium': lambda: sans(14, 8), 'semibold': lambda: sans(24, 14), 'bold': lambda: sans(36, 20),
-         'mono': lambda: mono(24), 'monobold': lambda: mono(40)}
+THIN, FAT = 'sans-more', 'sans-more-bold'
+FACES = {'light': lambda: sans(-13, -11, (THIN, -15)), 'regular': lambda: sans(4, 2, (THIN, 2)), 'medium': lambda: sans(14, 8, (THIN, 12)), 'semibold': lambda: sans(24, 14, (FAT, -9)), 'bold': lambda: sans(36, 20, (FAT, 2)),
+         'mono': lambda: mono(24, ('mono-more', 3)), 'monobold': lambda: mono(40, ('mono-more-bold', -8))}
 
 def pack(f):
     data, recs = [], b''
@@ -169,11 +179,11 @@ if __name__ == '__main__':  # preview sheet: python tools/novafont.py out.png
     import sys
     from PIL import Image
     W, H = 1180, 900; im = Image.new('RGB', (W, H), (255, 255, 255)); px = im.load(); y = 4
-    lines = ["Finder  File  Edit  View  Go  Window  Help   Tue 22 Dec  16:35   Applications Documents AVATAR Type To", "The quick brown fox jumps over the lazy dog 0123456789 äöüß ÄÖÜ éèêñç € § ° µ × ÷ — … • ← → ↑ ↓ ✓ ≤ ≥", "if (x != 0 && y >= 1) return a[i] * 3.14; // #define @foo $bar 'q' \"s\" ^ ~ ` | \\ {a: [1, 2]}"]
+    lines = ["Finder  File  Edit  View  Go  Window  Help   Tue 22 Dec  16:35   Applications Documents AVATAR Type To", "The quick brown fox jumps over the lazy dog 0123456789 äöüß ÄÖÜ éèêñç € § ° µ × ÷ — … • ← → ↑ ↓ ✓ ≤ ≥", "Ξεσκεπάζω την ψυχοφθόρα βδελυγμία. Съешь ещё этих мягких французских булок. Їжак, ґанок. Tiếng Việt, Ștefan", "if (x != 0 && y >= 1) return a[i] * 3.14; // #define @foo $bar 'q' \"s\" ^ ~ ` | \\ {a: [1, 2]}"]
     for face, sizes in (('regular', (11, 12, 13, 15)), ('medium', (13,)), ('semibold', (13, 15)), ('bold', (13, 22, 28)), ('light', (48,)), ('mono', (13, 14)), ('monobold', (13,))):
         f = FACES[face](); print(face, len(f['glyphs']), 'glyphs', len(pack(f)), 'bytes')
         for s in sizes:
-            for ln in (lines if face.startswith('mono') else lines[:2 if s < 20 else 1]):
+            for ln in (lines if face.startswith('mono') else lines[:3 if s < 20 else 1]):
                 pen = 8.0; asc = round(s*f['asc']/1000); dark = face == 'medium'
                 prev = None
                 for ch in ln:

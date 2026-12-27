@@ -132,7 +132,7 @@ An application is a folder, and to pass it on a single `.xvapp` file. A double-c
 
 Ready programs to download are in the release [Programs for Xevyron OS](https://github.com/Jakl201/xevyronOS/releases/tag/programs). Installed programs appear in the Finder under **Applications** and in the overview that opens with the Super key.
 
-VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; under the name Vulpes it is an application like others, shows the web and plays sound and films, and its processes for pages reach neither files nor other programs. The letters of many writing systems are missing and nobody else has examined it, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
+VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; under the name Vulpes it is an application like others, shows the web and plays sound and films, and its processes for pages reach neither files nor other programs. It cannot print, plays no protected films, and nobody else has examined it, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
 
 ### Terminal
 
@@ -206,7 +206,7 @@ The full list is in [TODO.md](TODO.md).
 
 ## Typefaces
 
-Two free typefaces are included, converted to the font format of Xevyron OS: **Aileron** by Sora Sagano (CC0, no rights reserved) and **JetBrains Mono** (Copyright 2020 The JetBrains Mono Project Authors, [SIL Open Font License 1.1](assets/fonts/OFL.txt)). `python tools/truefont.py FOLDER` writes them as TrueType files, called Xevyron Sans and Xevyron Mono, all under the SIL Open Font License.
+Free typefaces are included, converted to the font format of Xevyron OS: **Aileron** by Sora Sagano (CC0, no rights reserved) and **JetBrains Mono** (Copyright 2020 The JetBrains Mono Project Authors, [SIL Open Font License 1.1](assets/fonts/OFL.txt)), with Greek, Cyrillic, Romanian and Vietnamese letters from **Noto Sans** and **Noto Sans Mono** (Copyright 2022 The Noto Project Authors, the same licence). `python tools/truefont.py FOLDER` writes them as TrueType files, called Xevyron Sans and Xevyron Mono, all under the SIL Open Font License.
 
 ## Software of others
 

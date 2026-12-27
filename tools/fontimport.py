@@ -3,6 +3,7 @@
 
   python tools/fontimport.py sans                      Aileron, as embedded in the Pillow package (CC0)
   python tools/fontimport.py mono FONT.ttf             JetBrains Mono (SIL Open Font License 1.1)
+  python tools/fontimport.py more                      Greek, Cyrillic and more Latin letters from Noto Sans and Noto Sans Mono, regular and bold (the same licence; tools/typefaces.py fetches them)
 Normal builds do not need this; they start from the JSON files."""
 import json, os, struct, sys
 
@@ -104,14 +105,14 @@ class TTF:
                             if v: out.setdefault((g, h), v)
         return out
 
-def export(f, chars, name, licence):
+def export(f, chars, name, licence, least=1):
     g2c = {}
     for c in sorted(chars):
         if c in f.cmap: g2c.setdefault(f.cmap[c], c)
     o = f.t['OS/2'][0]; glyphs = {}
     for c in sorted(chars):
         if c in f.cmap: g = f.cmap[c]; glyphs[c] = [f.adv(g), [[v for p in k for v in p] for k in f.outline(g)]]
-    kern = {'%d,%d' % (g2c[a], g2c[b]): v for (a, b), v in sorted(f.kern(set(g2c)).items())}
+    kern = {'%d,%d' % (g2c[a], g2c[b]): v for (a, b), v in sorted(f.kern(set(g2c)).items()) if abs(v) >= least}
     p = os.path.join(ROOT, 'assets', 'fonts', name + '.json')
     with open(p, 'w', encoding='utf-8', newline='\n') as out:
         out.write('{"licence": %s,\n"upem": %d, "ascent": %d, "descent": %d, "xheight": %d, "capheight": %d,\n"kern": %s,\n"glyphs": {\n' % (json.dumps(licence), f.upem, f.asc, f.desc, f.i16(o+86), f.i16(o+88), json.dumps(kern, separators=(',', ':'))))
@@ -122,6 +123,11 @@ if __name__ == '__main__':
     if sys.argv[1] == 'sans':
         from PIL import ImageFont
         export(TTF(ImageFont.load_default(20).path.getvalue()), set(range(32, 0x2300)) | {0xFB01, 0xFB02}, 'sans', 'Aileron 1.102 by Sora Sagano, dotcolon.net. CC0 1.0 Universal: no rights reserved.')
+    elif sys.argv[1] == 'more': # what is written today: Greek without its ancient accents, Cyrillic of all living languages, Romanian and Vietnamese
+        import typefaces
+        want = set(range(0x384, 0x3D0)) | set(range(0x400, 0x530)) - set(range(0x460, 0x48A)) | {0x192, 0x18F, 0x259, 0x1A0, 0x1A1, 0x1AF, 0x1B0, 0x1E9E, 0x20AB, 0x2116} | set(range(0x1E80, 0x1E86)) | set(range(0x218, 0x21C)) | set(range(0x1EA0, 0x1EFA))
+        for name, file in (('sans-more', 'NotoSans-Regular'), ('sans-more-bold', 'NotoSans-Bold'), ('mono-more', 'NotoSansMono-Regular'), ('mono-more-bold', 'NotoSansMono-Bold')):
+            export(TTF(open('%s/%s.ttf' % (typefaces.HOME, file), 'rb').read()), want, name, 'Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic). SIL Open Font License 1.1, see OFL.txt.', 40)
     else:
         want = set(range(32, 127)) | set(range(0xA0, 0x180)) | set(range(0x2010, 0x2028)) | set(range(0x2190, 0x219A)) | {0x2030, 0x2039, 0x203A, 0x20AC, 0x2122, 0x2212, 0x2248, 0x2260, 0x2264, 0x2265, 0x221A, 0x221E, 0x3C0, 0x2713, 0x2717, 0x25CF, 0x25CB, 0x25A0, 0x25B2, 0x25B6, 0x25BC, 0x25C0, 0x25C6, 0x276F, 0x279C, 0xFFFD, 0x3BB, 0x3BC}
         export(TTF(open(sys.argv[2], 'rb').read()), want, 'mono', 'Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono). SIL Open Font License 1.1, see OFL.txt.')

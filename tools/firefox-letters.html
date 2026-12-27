@@ -1,0 +1,24 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Letters</title><style>body { margin: 12px; font: 20px serif; columns: 3; } p { margin: 0 0 6px; } small { font: 11px sans-serif; color: #777; display: block; } canvas { display: none; }</style></head><body><!-- The page of the group firefox_letters. WORDS comes from the test: [name, language, font, text]. It says how wide each word is; the test asks the font files how wide it should be. -->
+<script>
+const WORDS = [];
+const say = x => dump('SAID ' + x + '\n');
+function drawn(lang, font, text) { // the picture of a text, as numbers
+  const c = document.createElement('canvas'); c.width = 160; c.height = 140; c.lang = lang; document.body.append(c); const g = c.getContext('2d', {willReadFrequently: true}); g.font = font; g.fillText(text, 10, 110); const d = g.getImageData(0, 0, 160, 140).data; c.remove(); return d;
+}
+const same = (a, b) => a.every((x, i) => x === b[i]), ink = d => d.some((x, i) => i % 4 == 3 && x > 200);
+addEventListener('load', () => {
+  try {
+    for (const [name, lang, font, text] of WORDS) {
+      const p = document.createElement('p'), s = document.createElement('small'); s.textContent = name; p.lang = lang; p.style.font = font.replace('100px', '20px'); p.append(text); p.prepend(s); document.body.append(p);
+      const c = document.createElement('canvas'); c.lang = lang; document.body.append(c); const g = c.getContext('2d'); g.font = font; say(`width ${name}: ${g.measureText(text).width}`); c.remove();
+    }
+    // the same character, written as in the country of the language
+    const lands = {ja: 'JP', ko: 'KR', 'zh-CN': 'SC', 'zh-TW': 'TC', 'zh-HK': 'HK'}, bone = Object.fromEntries(Object.keys(lands).map(l => [l, drawn(l, '100px sans-serif', '骨')]));
+    for (const l in lands) say(`land ${l}: ${ink(bone[l]) && same(bone[l], drawn('en', `100px "Noto Sans CJK ${lands[l]}"`, '骨'))}`);
+    say(`land different: ${!same(bone.ja, bone['zh-CN']) && !same(bone['zh-CN'], bone['zh-TW'])}`);
+    const face = drawn('en', '100px serif', '😀'), heart = drawn('en', '100px serif', '❤️'), color = (d, f) => { let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i + 3] > 200 && f(d[i], d[i + 1], d[i + 2]); return n; };
+    say(`color ${color(face, (r, g, b) => r > 200 && g > 150 && b < 120)} ${color(heart, (r, g, b) => r > 180 && g < 90 && b < 110)}`);
+  } catch (e) { say('error ' + e); }
+  say('end');
+});
+</script></body></html>

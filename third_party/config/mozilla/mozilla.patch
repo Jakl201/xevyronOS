@@ -560,7 +560,7 @@
  
  #include "ft2build.h"
  #include FT_FREETYPE_H
-@@ -31,9 +35,17 @@
+@@ -31,9 +35,56 @@
  #include "gfxUserFontSet.h"
  #include "gfxFontUtils.h"
  #include "SharedFontList-impl.h"
@@ -568,8 +568,47 @@
 -#include "StandardFonts-android.inc"
 -#undef StandardFonts
 +#ifdef MOZ_WIDGET_XEVYRON
-+// What Firefox brings along: the typefaces of the system as TrueType files.
++// What Firefox brings along: the typefaces of the system as TrueType files,
++// Noto for what they do not have, and Mozilla's emoji. In alphabetical order.
 +static const char* kBaseFonts_Xevyron[] = {
++    "Noto Naskh Arabic",
++    "Noto Sans",
++    "Noto Sans Arabic",
++    "Noto Sans Armenian",
++    "Noto Sans Bengali",
++    "Noto Sans CJK HK",
++    "Noto Sans CJK JP",
++    "Noto Sans CJK KR",
++    "Noto Sans CJK SC",
++    "Noto Sans CJK TC",
++    "Noto Sans Devanagari",
++    "Noto Sans Ethiopic",
++    "Noto Sans Georgian",
++    "Noto Sans Gujarati",
++    "Noto Sans Gurmukhi",
++    "Noto Sans Hebrew",
++    "Noto Sans Kannada",
++    "Noto Sans Khmer",
++    "Noto Sans Lao",
++    "Noto Sans Malayalam",
++    "Noto Sans Math",
++    "Noto Sans Mono",
++    "Noto Sans Mono CJK HK",
++    "Noto Sans Mono CJK JP",
++    "Noto Sans Mono CJK KR",
++    "Noto Sans Mono CJK SC",
++    "Noto Sans Mono CJK TC",
++    "Noto Sans Myanmar",
++    "Noto Sans Oriya",
++    "Noto Sans Sinhala",
++    "Noto Sans Symbols",
++    "Noto Sans Symbols 2",
++    "Noto Sans Tamil",
++    "Noto Sans Telugu",
++    "Noto Sans Thai",
++    "Noto Serif",
++    "Noto Serif Tibetan",
++    "Twemoji Mozilla",
 +    "Xevyron Mono",
 +    "Xevyron Sans",
 +};
@@ -581,7 +620,7 @@
  #include "harfbuzz/hb-ot.h"  // for name ID constants
  
  #include "nsServiceManagerUtils.h"
-@@ -968,12 +980,16 @@
+@@ -968,12 +1019,16 @@
  }
  
  gfxFT2FontList::gfxFT2FontList() : mJarModifiedTime(0) {
@@ -598,7 +637,7 @@
  
    nsCOMPtr<nsIObserverService> obs = services::GetObserverService();
    if (obs) {
-@@ -1266,6 +1282,50 @@
+@@ -1266,6 +1321,82 @@
    }
  }
  
@@ -620,28 +659,60 @@
 +
 +// The preferences for Unix say "serif", "sans-serif" and "monospace" for every
 +// language and leave the rest to fontconfig. Here it is done in this place.
-+// There is no typeface with serifs.
++// Chinese characters look different from country to country, so the language
++// decides; other letters are found through GetCommonFallbackFonts.
 +bool gfxFT2FontList::FindAndAddFamiliesLocked(
 +    FontVisibilityProvider* aFontVisibilityProvider,
 +    StyleGenericFontFamily aGeneric, const nsACString& aFamily,
 +    nsTArray<FamilyAndGeneric>* aOutput, FindFamiliesFlags aFlags,
 +    gfxFontStyle* aStyle, nsAtom* aLanguage, gfxFloat aDevToCssSize) {
++  auto add = [&](const nsACString& aName) MOZ_REQUIRES(mLock) {
++    return gfxPlatformFontList::FindAndAddFamiliesLocked(
++        aFontVisibilityProvider, aGeneric, aName, aOutput, aFlags, aStyle,
++        aLanguage, aDevToCssSize);
++  };
 +  nsAutoCString family(aFamily);
-+  if (!(aFlags & FindFamiliesFlags::eQuotedFamilyName)) {
-+    ToLowerCase(family);
-+    if (family.EqualsLiteral("monospace") || family.EqualsLiteral("mono")) {
-+      family.AssignLiteral("Xevyron Mono");
-+    } else if (family.EqualsLiteral("sans") ||
-+               family.EqualsLiteral("sans serif") ||
-+               StyleSingleFontFamily::Parse(family).IsGeneric()) {
-+      family.AssignLiteral("Xevyron Sans");
-+    } else {
-+      family.Assign(aFamily);
-+    }
++  ToLowerCase(family);
++  const bool mono =
++      family.EqualsLiteral("monospace") || family.EqualsLiteral("mono");
++  const bool serif = family.EqualsLiteral("serif");
++  if ((aFlags & FindFamiliesFlags::eQuotedFamilyName) ||
++      !(mono || serif || family.EqualsLiteral("sans") ||
++        family.EqualsLiteral("sans serif") ||
++        StyleSingleFontFamily::Parse(family).IsGeneric())) {
++    return add(aFamily);
 +  }
-+  return gfxPlatformFontList::FindAndAddFamiliesLocked(
-+      aFontVisibilityProvider, aGeneric, family, aOutput, aFlags, aStyle,
-+      aLanguage, aDevToCssSize);
++
++  nsAutoCString lang;
++  if (aLanguage) {
++    aLanguage->ToUTF8String(lang);
++  }
++  bool found = false;
++  if (lang.EqualsLiteral("x-math")) {
++    found |= add("Noto Sans Math"_ns);
++  }
++  if (mono) {
++    found |= add("Xevyron Mono"_ns);
++    found |= add("Noto Sans Mono"_ns);
++  } else {
++    // Without Noto everything is in the typeface of the system.
++    const bool hasSerif = serif && add("Noto Serif"_ns);
++    found |= hasSerif || add("Xevyron Sans"_ns);
++  }
++  if (lang.EqualsLiteral("ar") && serif) {
++    found |= add("Noto Naskh Arabic"_ns);
++  } else if (lang.EqualsLiteral("ja")) {
++    found |= add(mono ? "Noto Sans Mono CJK JP"_ns : "Noto Sans CJK JP"_ns);
++  } else if (lang.EqualsLiteral("ko")) {
++    found |= add(mono ? "Noto Sans Mono CJK KR"_ns : "Noto Sans CJK KR"_ns);
++  } else if (lang.EqualsLiteral("zh-CN")) {
++    found |= add(mono ? "Noto Sans Mono CJK SC"_ns : "Noto Sans CJK SC"_ns);
++  } else if (lang.EqualsLiteral("zh-TW")) {
++    found |= add(mono ? "Noto Sans Mono CJK TC"_ns : "Noto Sans CJK TC"_ns);
++  } else if (lang.EqualsLiteral("zh-HK")) {
++    found |= add(mono ? "Noto Sans Mono CJK HK"_ns : "Noto Sans CJK HK"_ns);
++  }
++  return found;
 +}
 +
 +#else
@@ -649,7 +720,7 @@
  using Device = nsIGfxInfo::FontVisibilityDeviceDetermination;
  FontVisibility gfxFT2FontList::GetVisibilityForFamily(
      const nsACString& aName) const {
-@@ -1374,6 +1434,8 @@
+@@ -1374,6 +1505,8 @@
  
    return fontLists;
  }
@@ -658,7 +729,7 @@
  
  static void GetName(hb_face_t* aFace, hb_ot_name_id_t aNameID,
                      nsACString& aName) {
-@@ -1552,7 +1614,13 @@
+@@ -1552,7 +1685,13 @@
    }
    mFontNameCache->Init();
  
@@ -673,7 +744,7 @@
    // Android API 29+ provides system font and font matcher API for native code.
  
    nsAutoCString androidFontsRoot = [&] {
-@@ -1600,7 +1668,7 @@
+@@ -1600,7 +1739,7 @@
    }
  
    if (!useSystemFontAPI)
@@ -682,7 +753,7 @@
    {
      FindFontsInDir(androidFontsRoot, mFontNameCache.get());
    }
-@@ -1614,14 +1682,22 @@
+@@ -1614,14 +1753,22 @@
      auto timer = glean::fontlist::bundledfonts_activate.Measure();
      FindFontsInOmnijar(mFontNameCache.get());
    }
@@ -707,7 +778,7 @@
      if (NS_SUCCEEDED(rv)) {
        appDir->AppendNative("fonts"_ns);
        nsCString localPath;
-@@ -1931,6 +2007,8 @@
+@@ -1931,6 +2078,8 @@
    if (ff.IsNull()) {
      ff = FindFamily(aFontVisibilityProvider, "Droid Sans"_ns);
    }
@@ -777,7 +848,7 @@
  #else
 --- /dev/null
 +++ b/gfx/thebes/gfxXevyronPlatform.cpp
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,122 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -822,11 +893,77 @@
 +  gfxFT2FontList::PlatformFontList()->ReadSystemFontList(aFontList);
 +}
 +
++// Which typeface has the letters of a writing system.
++static const struct {
++  uint32_t mFirst, mLast;
++  const char* mName;
++} kWritingSystems[] = {
++    {0x0530, 0x058f, "Noto Sans Armenian"},
++    {0x0590, 0x05ff, "Noto Sans Hebrew"},
++    {0x0600, 0x06ff, "Noto Sans Arabic"},
++    {0x0750, 0x077f, "Noto Sans Arabic"},
++    {0x0870, 0x08ff, "Noto Sans Arabic"},
++    {0x0900, 0x097f, "Noto Sans Devanagari"},
++    {0x0980, 0x09ff, "Noto Sans Bengali"},
++    {0x0a00, 0x0a7f, "Noto Sans Gurmukhi"},
++    {0x0a80, 0x0aff, "Noto Sans Gujarati"},
++    {0x0b00, 0x0b7f, "Noto Sans Oriya"},
++    {0x0b80, 0x0bff, "Noto Sans Tamil"},
++    {0x0c00, 0x0c7f, "Noto Sans Telugu"},
++    {0x0c80, 0x0cff, "Noto Sans Kannada"},
++    {0x0d00, 0x0d7f, "Noto Sans Malayalam"},
++    {0x0d80, 0x0dff, "Noto Sans Sinhala"},
++    {0x0e00, 0x0e7f, "Noto Sans Thai"},
++    {0x0e80, 0x0eff, "Noto Sans Lao"},
++    {0x0f00, 0x0fff, "Noto Serif Tibetan"},
++    {0x1000, 0x109f, "Noto Sans Myanmar"},
++    {0x10a0, 0x10ff, "Noto Sans Georgian"},
++    {0x1100, 0x11ff, "Noto Sans CJK KR"},
++    {0x1200, 0x139f, "Noto Sans Ethiopic"},
++    {0x1780, 0x17ff, "Noto Sans Khmer"},
++    {0x19e0, 0x19ff, "Noto Sans Khmer"},
++    {0x1c90, 0x1cbf, "Noto Sans Georgian"},
++    {0x1cd0, 0x1cff, "Noto Sans Devanagari"},
++    {0x2d00, 0x2d2f, "Noto Sans Georgian"},
++    {0x2d80, 0x2ddf, "Noto Sans Ethiopic"},
++    {0x2e80, 0x312f, "Noto Sans CJK JP"},
++    {0x3130, 0x318f, "Noto Sans CJK KR"},
++    {0x3190, 0xa4cf, "Noto Sans CJK JP"},
++    {0xa8e0, 0xa8ff, "Noto Sans Devanagari"},
++    {0xa960, 0xa97f, "Noto Sans CJK KR"},
++    {0xa9e0, 0xa9ff, "Noto Sans Myanmar"},
++    {0xaa60, 0xaa7f, "Noto Sans Myanmar"},
++    {0xab00, 0xab2f, "Noto Sans Ethiopic"},
++    {0xac00, 0xd7ff, "Noto Sans CJK KR"},
++    {0xf900, 0xfaff, "Noto Sans CJK JP"},
++    {0xfb13, 0xfb17, "Noto Sans Armenian"},
++    {0xfb1d, 0xfb4f, "Noto Sans Hebrew"},
++    {0xfb50, 0xfdff, "Noto Sans Arabic"},
++    {0xfe30, 0xfe4f, "Noto Sans CJK JP"},
++    {0xfe70, 0xfeff, "Noto Sans Arabic"},
++    {0xff00, 0xffef, "Noto Sans CJK JP"},
++    {0x1d400, 0x1d7ff, "Noto Sans Math"},
++    {0x20000, 0x3ffff, "Noto Sans CJK JP"},
++};
++
 +// These are asked first. After them every other typeface has its turn.
 +void gfxXevyronPlatform::GetCommonFallbackFonts(
 +    uint32_t aCh, Script aRunScript, FontPresentation aPresentation,
 +    nsTArray<const char*>& aFontList) {
++  if (PrefersColor(aPresentation)) {
++    aFontList.AppendElement("Twemoji Mozilla");
++  }
++  for (const auto& w : kWritingSystems) {
++    if (aCh >= w.mFirst && aCh <= w.mLast) {
++      aFontList.AppendElement(w.mName);
++      break;
++    }
++  }
 +  aFontList.AppendElement("Xevyron Sans");
++  aFontList.AppendElement("Noto Sans");
++  aFontList.AppendElement("Noto Sans Symbols");
++  aFontList.AppendElement("Noto Sans Symbols 2");
++  aFontList.AppendElement("Noto Sans Math");
 +  aFontList.AppendElement("Xevyron Mono");
 +}
 +

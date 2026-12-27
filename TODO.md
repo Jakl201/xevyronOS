@@ -46,7 +46,7 @@
 - Consistency is checked by the host tool only; there is no repair program inside Xevyron OS.
 
 **Desktop**
-- The typefaces contain Latin letters, common symbols and box drawing. Other writing systems show as boxes.
+- The typefaces of the system contain Latin, Greek and Cyrillic letters, common symbols and box drawing. Other writing systems show as boxes, except in Vulpes, which brings its own. There are no keyboard layouts for Greek and Cyrillic yet.
 - Pictures: PNG, JPEG and BMP, at most 64 million pixels. No GIF, WebP, TIFF or SVG. Colour profiles are ignored, and Exif data other than the direction is not kept when Paint saves. Sounds without Cinema: WAV (PCM with 8, 16 or 24 bit).
 - The text of the system does not use FreeType yet; typefaces have to be in its own format.
 - Web Viewer: no scripts, no style sheets, only forms that use GET.
@@ -68,7 +68,7 @@
 - Time zones: no database of places; `TZ=Europe/Berlin` counts as UTC.
 - Freedoom: keyboard only, no mouse. Phase 1 is included; other WAD files can be opened, but only a map of its own was tested. No game over the network.
 - Packages are not compressed and not signed.
-- VLC and GIMP do not run, see [docs/PORTING.md](docs/PORTING.md). Firefox, SpiderMonkey, NSPR and NSS have to be built from Mozilla's source; they are not in the system. Firefox, as the package Vulpes, opens windows, shows the web and plays sound and films, H.264 too. It has no microphone, no HEVC, no protected films (DRM), no WebGL, no calls (WebRTC), no printing, no dialog for colors, and no dragging to or from other programs. Nobody but us has examined its sandbox. While it runs, a new version of its package should not be installed. Its dialog for files shows all kinds of files and takes one at a time. Its typefaces have no serifs, no emoji and only Latin letters and symbols; Greek, Cyrillic, Arabic and Chinese appear as boxes. In QEMU many small writes to a drive cost much time in the kernel, because each command asks the controller some ten times; Firefox shows this at its first start. SpiderMonkey uses no AVX. NSPR has no `PR_LoadLibrary`, no `PR_SuspendAll`, no IPv6 and no options for the time to live, the type of service, multicast and the size of segments.
+- VLC and GIMP do not run, see [docs/PORTING.md](docs/PORTING.md). Firefox, SpiderMonkey, NSPR and NSS have to be built from Mozilla's source; they are not in the system. Firefox, as the package Vulpes, opens windows, shows the web and plays sound and films, H.264 too. It has no microphone, no HEVC, no protected films (DRM), no WebGL, no calls (WebRTC), no printing, no dialog for colors, and no dragging to or from other programs. Nobody but us has examined its sandbox. While it runs, a new version of its package should not be installed. Its dialog for files shows all kinds of files and takes one at a time. Its typefaces cover 26 writing systems; rare and ancient ones appear as boxes, and only Latin letters can be typed, because the system has two keyboard layouts, US and German, and no input methods. In QEMU many small writes to a drive cost much time in the kernel, because each command asks the controller some ten times; Firefox shows this at its first start. SpiderMonkey uses no AVX. NSPR has no `PR_LoadLibrary`, no `PR_SuspendAll`, no IPv6 and no options for the time to live, the type of service, multicast and the size of segments.
 - Large programs on sticks are read as a whole at the start; only those on the drive and in `/tmp` are shown page by page.
 
 **Tests**

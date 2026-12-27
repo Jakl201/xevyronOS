@@ -1,7 +1,10 @@
 The monospaced typeface of Xevyron OS (mono.json and the font files made from it) is JetBrains Mono 2.304,
-converted to another format. This notice and the licence below belong to it.
+converted to another format. The Greek, Cyrillic, Romanian and Vietnamese letters of both typefaces of
+Xevyron OS (sans-more.json, mono-more.json and their bold versions) come from Noto Sans and Noto Sans Mono,
+converted as well. This notice and the licence below belong to them.
 
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

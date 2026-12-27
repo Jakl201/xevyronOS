@@ -21,6 +21,17 @@ def box(v, x, y, w, h, name='look'):
     return picture(v.shot(os.path.join(TMP, '%s-%d.png' % (name, v.p.pid)))).crop((x, y, x + w, y + h))
 
 # ---------------------------------------------------------------- windows and menus
+@group(90)
+def letters(t):
+    """Names of files in Greek, Cyrillic, Vietnamese and Romanian: in the Finder as wide as their letters are, so none is a box, and in even columns in the shell"""
+    import novafont, novafs; names = ['Übung', 'Ελλάδα', 'Привет', 'Їжак', 'Việt', 'Ștefan']; img = own_image('letters', ({},)); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off)
+    for n in names: fs.write('users/user/N/' + n, b'x')
+    fs.close(); f.close(); v = t.desktop(image=img, snapshot=False); v.sh('open /home/N'); v.window('N'); v.find('Übung'); seen = {x[4]: x[2] for x in v.read()}; faces = {n: novafont.FACES[n]() for n in ('regular', 'medium')}
+    def wide(face, s): g, k = faces[face]['glyphs'], faces[face]['kern']; return sum(g[ord(c)][0] for c in s) + sum(k.get((ord(a), ord(b)), 0) for a, b in zip(s, s[1:]))
+    t.ok('all names are there', all(n in seen for n in names), seen); off_by = {f: max(abs(seen.get(n, 0) / size * 1000 - wide(f, n)) * size / 1000 for n in names) for f in faces for size in [seen['Übung'] / wide(f, 'Übung') * 1000]}; t.ok('each as wide as its letters', min(off_by.values()) < 2.5, (off_by, seen))
+    out = v.sh('ls /home/N'); l = max(out.splitlines(), key=len); t.eq('ls: even columns', [l.find(n) % 8 for n in sorted(names, key=l.find)], [0] * 6)
+    v.sh('echo "Съешь ещё" > /home/N/Привет; open /home/N/Привет'); v.window('Привет', timeout=10); t.ok('the editor shows what a program has written', v.sees('Съешь ещё'), v.texts()); v.close(); discard(img)
+
 @group()
 def windows(t):
     v = t.desktop(); W, H = v.size; top = v.find('Finder', part='dock')[1]; at = lambda title='Terminal': geo(v.window(title)); state = lambda title='Terminal': v.window(title)['state']
