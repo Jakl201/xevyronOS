@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.19 (2026-12-27)
+
+Firefox can be heard. It is still **not a finished browser here**: H.264 and a sandbox are missing. It is not part of the system and in no package. Apart from its version number the system itself is the same as in 0.18.
+
+### Added
+
+- **Sound for Firefox** through `/dev/audio`, in the patch for Mozilla's source: sounds and films in pages, sounds that scripts make, several at once, in any rate and with any number of channels, with volume, stopping and going on. [docs/PORTING.md](docs/PORTING.md#the-large-library) has the details.
+- **`python tools/test.py firefox_sound`** records the sound card of QEMU while a page plays, and checks pitch, volume, length, left and right in the recording. It also starts Firefox in a computer without a sound card.
+
+### Fixed
+
+- **A page that asked Firefox for cameras and microphones** never got an answer. It gets an empty list now.
+
+Programs made for older versions run unchanged.
+
 ## 0.18 (2026-12-27)
 
 Firefox opens its windows on Xevyron OS and shows the web. **It is not a finished browser here**: it has no sound, no H.264 and no sandbox, and letters of many writing systems are missing. It is not part of the system and in no package; it is built from Mozilla's source on another computer. [docs/PORTING.md](docs/PORTING.md#the-large-library) says what works and what is missing.

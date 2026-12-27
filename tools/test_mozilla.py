@@ -142,3 +142,38 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         v.key('ctrl-t'); tiles = X + 380, Y + 340, 720, 90; t.ok('a new tab with its page', wait(lambda: colors(*tiles) > 100, 20), colors(*tiles)); time.sleep(.5); v.drag(X + 190, Y - 62, X + 340, Y + 503, steps=14, pause=.06); wait(lambda: len(v.windows()) == 2, 10); t.eq('a tab pulled out of the window gets its own', len(v.windows()), 2)
         v.key('ctrl-l'); v.type('about:preferences\n'); t.ok('the settings', v.window('Settings', timeout=15)); t.shot(v, 'firefox-window'); v.key('ctrl-w'); t.ok('closing its only tab closes a window', v.gone('Settings')); says('the first window is active again', 'focus')
         v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', v.sh('ls /var/crash/1000 2> /dev/null'), ''); v.close(); discard(img)
+    @group(200, realtime=True)
+    def firefox_sound(t):
+        """What the sound card plays: other rates and one channel, left and right, stopping and going on, volume, sounds from a script, a film, and no sound card at all"""
+        import numpy as np
+        img = with_firefox('firefox_sound', {'page.html': beside('firefox-sound.html'), 'film.webm': beside('media/vp9.webm'), 'p/user.js': PREFS + b'user_pref("media.autoplay.default", 0);\nuser_pref("media.devices.unfocused.enabled", true);\n'}); rec = os.path.join(TMP, 'firefox-%d.wav' % os.getpid()); lost = rec + '.log'
+        v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True, extra=vm.sound('wav,path=%s,out.frequency=48000,out.channels=2' % rec.replace('\\', '/')) + ['-trace', 'enable=hda_audio_overrun', '-D', lost]); v.sh('volume 100; chmod 755 /home/firefox/firefox')
+        v.send('/home/firefox/firefox --headless --profile /home/p file:///home/page.html &\n')
+        try: v.expect('SAID end', 90)
+        except AssertionError as e: t.ok('the page comes to its end', False, str(e))
+        time.sleep(.5); said = [x.strip() for x in re.findall(r'SAID ([^\r\n]*)', v.log.decode(errors='replace'))]; t.eq('nothing went wrong in the page', said[-1:], ['end']); tell = lambda w: next((x.split()[1:] for x in said if x.startswith(w + ' ')), ['0', '0'])
+        t.ok('nothing has crashed', b'segfault' not in v.log and not v.sh('ls /var/crash/1000 2> /dev/null'), said); v.close()
+        d = np.frombuffer(open(rec, 'rb').read()[44:], '<i2').reshape(-1, 2).astype(float); drops = open(lost, errors='replace').read().count('hda_audio_overrun'); discard(rec); discard(lost); step = 240
+        loud = np.flatnonzero(np.abs(d[:len(d) // step * step]).max(1).reshape(-1, step).max(1) > 400); parts = [p * step / 48000 for p in np.split(loud, np.flatnonzero(np.diff(loud) > 20) + 1) if len(p)] # pieces of 5 ms, separated by at least 0.1 s of silence
+        parts = [(p[0], p[-1] + .005) for p in parts]; short = lambda x: round(x, 3); cut = lambda p, a=.1, b=.1: d[int((p[0] + a) * 48000):int((p[1] - b) * 48000)]; power = lambda x: float(np.sqrt((x ** 2).mean())) if len(x) else 0
+        def hz(x):
+            if len(x) < 2400: return 0
+            f = np.abs(np.fft.rfft(x * np.hanning(len(x)))); return round(float(np.argmax(f)) * 48000 / len(x), 1)
+        near = lambda x, y, by: abs(x - y) <= by; level = lambda x: power(x) / 11585 # 1: a sine of half the full height
+        # QEMU sometimes throws 2,048 frames away and says so in its trace; only so often may something be missing
+        gone = 2048 / 48000; beeps, rest = parts[:6], parts[6:]; show = [(short(a), short(b - a)) for a, b in parts]; miss = [round((1 - b[0] + a[0]) / gone) for a, b in zip(beeps, beeps[1:])]; best = max(beeps or [(0, 0)], key=lambda p: p[1] - p[0])
+        t.ok('a beep at every second, from 44,100 samples in one channel', len(beeps) == 6 and all(b - a < .12 for a, b in beeps) and .09 < best[1] - best[0] and min(miss) >= 0 and sum(miss) <= drops and all(near(1 - b[0] + a[0], m * gone, .011) for a, b, m in zip(beeps, beeps[1:], miss)), (show, drops))
+        t.ok('of the right height and as loud on both sides', all(near(hz(cut(best, .01, .01)[:, c]), 1000, 15) and near(power(cut(best, .01, .01)[:, c]) / 8192, 1, .05) for c in (0, 1)), [(hz(cut(best, .01, .01)[:, c]), power(cut(best, .01, .01)[:, c])) for c in (0, 1)])
+        n = float(tell('beeps')[0]); t.ok('the end is told when it has been heard', 5.45 < n < 6.1, n)
+        if not t.ok('then a sound in two parts, one of a script, two at once and one of a film, and silence where it is muted', len(rest) == 5, (show, said)): discard(img); return
+        one, two, own, both, film = rest; long = lambda p: p[1] - p[0]; a, b = [float(x.split()[1]) for x in said if x.startswith('stands')]
+        t.ok('left and right', all(near(hz(cut(p)[:, c]), 440 + 440 * c, 3) for p in (one, two) for c in (0, 1)), [hz(cut(p)[:, c]) for p in (one, two) for c in (0, 1)]); t.ok('it is as loud as it should be', near(level(cut(one)), 1, .03), level(cut(one))); t.ok('half the volume is half as loud', near(level(cut(two)), .5, .02), level(cut(two)))
+        t.ok('the time Firefox tells is what has been heard: when it stops, only what the card already has comes after it', all(-.02 - drops * gone < x < .15 for x in (long(one) - a, long(one) + long(two) - b)), (long(one), a, long(one) + long(two), b, drops))
+        cracks = [len(np.flatnonzero(np.diff(np.flatnonzero(np.r_[False, np.abs(np.diff(cut(p)[:, 0], 2)) > h, True])) > 480)) for p, h in ((one, 80), (two, 40))]; t.ok('no gap and no crack in it', sum(cracks) <= drops, (cracks, drops))
+        t.ok('a sound that a script makes', tell('context') == ['48000', 'running'] and near(hz(cut(own)[:, 0]), 600, 3) and .95 - drops * gone < long(own) < 1.06 and near(level(cut(own)), 1, .03), (tell('context'), hz(cut(own)[:, 0]), long(own), level(cut(own))))
+        x = cut(both)[:, 0]; f = np.abs(np.fft.rfft(x * np.hanning(len(x)))); at = lambda q: float(f[int((q - 5) * len(x) / 48000):int((q + 5) * len(x) / 48000) + 1].max() * 4 / len(x)); t.ok('two sounds at once, one of them in another rate', 1.4 - drops * gone < long(both) < 1.7 and at(500) > 8000 and at(700) > 8000 and at(600) < 1500, (long(both), at(500), at(600), at(700)))
+        f = tell('film'); t.ok('a film with its sound, which begins after 0.9 seconds', 2.9 - drops * gone < long(film) < 3.2 and near(hz(cut(film)[:, 0]), 660, 3) and int(f[1]) <= 2 and int(f[3]) > 90, (f, long(film), hz(cut(film)[:, 0]), drops)); t.eq('a page that asks for cameras and microphones is told that there are none', tell('devices'), ['0'])
+        v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True); v.sh('true'); v.send('/home/firefox/firefox --headless --profile /home/p file:///home/page.html &\n')
+        try: v.expect(r'SAID (film|end)', 60)
+        except AssertionError as e: t.ok('without a sound card the page goes on', False, str(e))
+        t.ok('without a sound card nothing crashes', b'segfault' not in v.log and not v.sh('ls /var/crash/1000 2> /dev/null'), v.log[-1500:].decode(errors='replace')); v.close(); discard(img)

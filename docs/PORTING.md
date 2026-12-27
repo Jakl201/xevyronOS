@@ -1,6 +1,6 @@
 # Bringing programs from other systems
 
-Many C and C++ programs without a window can be compiled as they are. Of the large ones Firefox opens its windows, but sound and much else are missing, and it is in no package; VLC and GIMP cannot run yet. The second half of this page lists what is missing for each of them and in which order it can be done.
+Many C and C++ programs without a window can be compiled as they are. Of the large ones Firefox opens its windows and plays sound, but much is still missing, and it is in no package; VLC and GIMP cannot run yet. The second half of this page lists what is missing for each of them and in which order it can be done.
 
 ## What is there
 
@@ -192,7 +192,7 @@ The languages, the kernel, the engine for scripts, the layer over the system and
 1. **SpiderMonkey**, its engine for scripts, as a program for the Terminal – done in version 0.15, see [below](#spidermonkey).
 2. **NSPR**, the layer over the system – done in version 0.16, see [below](#nspr). **NSS**, the library for encryption and certificates – done in version 0.17, see [below](#nss).
 3. **The large library**, which contains nearly everything else – done in version 0.18, see [below](#the-large-library). Firefox loads it as a shared one; here it is linked in.
-4. **A connection to the window system**: windows, keys, mouse, clipboard, typefaces and dialogs for files – done in version 0.18. Pictures are drawn by the processor, because there is no 3D acceleration. Sound is missing.
+4. **A connection to the window system**: windows, keys, mouse, clipboard, typefaces and dialogs for files – done in version 0.18. Pictures are drawn by the processor, because there is no 3D acceleration. Sound came in version 0.19.
 5. **Larger volumes**, and several processes with permissions of their own.
 
 Projects of this size need a team for years; it has been done on other young systems with smaller browsers first.
@@ -261,7 +261,7 @@ NSS usually is a handful of shared libraries that load each other while the prog
 
 ### The large library
 
-**Firefox opens its windows and shows the web, but it is not a finished browser here.** Nothing is heard, many films do not play, letters of many writing systems are missing, and there is no sandbox around the processes that run the scripts of pages: a page that breaks into one of them has the rights of the user. So it is a program to try out, not one for passwords and accounts. It is not in the system and in no package, and it calls itself Nightly, as Mozilla's source does when it is not an official release. It also makes pictures of pages without a window:
+**Firefox opens its windows and shows the web, but it is not a finished browser here.** Many films do not play, letters of many writing systems are missing, and there is no sandbox around the processes that run the scripts of pages: a page that breaks into one of them has the rights of the user. So it is a program to try out, not one for passwords and accounts. It is not in the system and in no package, and it calls itself Nightly, as Mozilla's source does when it is not an official release. It also makes pictures of pages without a window:
 
 ```
 firefox --headless --screenshot /home/page.png --window-size 1100,800 https://de.wikipedia.org/wiki/Betriebssystem
@@ -278,15 +278,15 @@ python tools/mozilla_large.py build
 python tools/mozilla_large.py pack
 ```
 
-`describe` reads Mozilla's descriptions with Mozilla's own reader and our answers to the questions of `configure`. `generate` runs the scripts that make sources: 748 descriptions of interfaces in XPIDL, 250 in IPDL, those in WebIDL, and some 450 other jobs. It needs the program `cbindgen`, which makes 46 headers for C++ from sources in Rust and is not in Mozilla's archive: `cargo install cbindgen --version 0.29.4 --locked`. `check` lets the compiler read every file without making anything, `rust` does the same with the packages in Rust. `build` compiles all of it and links it to `firefox/large/dist/bin/firefox` in the folder for build products; with `--only-link` it takes what is there. `pack` lets Mozilla's own packer put pages, scripts, settings and texts (English) into two files `omni.ja`, and makes `firefox/large/dist/firefox`: 16 files, 215 MB. This folder is what belongs on a computer; it is not part of the system and in no package. With one small page Firefox and its helpers use about 510 MB of memory; the checks also pass in a machine with 768 MB. Itself and a new profile take about 260 MB on the drive. `python tools/test.py firefox` tries it in the system: its options, a picture of a page, and `tools/firefox.html`, a page that checks scripts, WebAssembly, workers, databases, pictures, sounds and films from inside. `python tools/test.py firefox_windows` operates it in the desktop with mouse and keyboard.
+`describe` reads Mozilla's descriptions with Mozilla's own reader and our answers to the questions of `configure`. `generate` runs the scripts that make sources: 748 descriptions of interfaces in XPIDL, 250 in IPDL, those in WebIDL, and some 450 other jobs. It needs the program `cbindgen`, which makes 46 headers for C++ from sources in Rust and is not in Mozilla's archive: `cargo install cbindgen --version 0.29.4 --locked`. `check` lets the compiler read every file without making anything, `rust` does the same with the packages in Rust. `build` compiles all of it and links it to `firefox/large/dist/bin/firefox` in the folder for build products; with `--only-link` it takes what is there. `pack` lets Mozilla's own packer put pages, scripts, settings and texts (English) into two files `omni.ja`, and makes `firefox/large/dist/firefox`: 16 files, 215 MB. This folder is what belongs on a computer; it is not part of the system and in no package. With one small page Firefox and its helpers use about 510 MB of memory; the checks also pass in a machine with 768 MB. Itself and a new profile take about 260 MB on the drive. `python tools/test.py firefox` tries it in the system: its options, a picture of a page, and `tools/firefox.html`, a page that checks scripts, WebAssembly, workers, databases, pictures, sounds and films from inside. `python tools/test.py firefox_windows` operates it in the desktop with mouse and keyboard. `python tools/test.py firefox_sound` records what the sound card gets while a page plays sounds and a film, and examines the recording.
 
 | | right | of | what stops the others |
 |---|---|---|---|
-| C, C++ and assembler | 2,956 | 2,956 | |
+| C, C++ and assembler | 2,958 | 2,958 | |
 | Packages in Rust | 566 | 566 | |
 | Names when linking | all | | none is missing, none is there twice |
 
-A file here is what the compiler gets at once, often 16 sources; the library itself is 2,756 files from 9,130 sources, the others are the program around it and the decoders. The first count was 1,932 of 2,734 files and 478 of 569 packages.
+A file here is what the compiler gets at once, often 16 sources; the library itself is 2,758 files from 9,132 sources, the others are the program around it and the decoders. The first count was 1,932 of 2,734 files and 478 of 569 packages.
 
 What the system does in its own way:
 
@@ -311,14 +311,14 @@ What the system does in its own way:
 - **Opening a file with another program** works only if a file `.mailcap` names it.
 - **Its scripts take the system for Linux.** Many of them ask on which system they are and know three answers. What GNOME does there (the standard browser, entries in menus) is left out.
 - **Is there a network?** On other systems a message says when a cable has been pulled out. Here Firefox looks with `getifaddrs` every three seconds.
-- **Films and sounds** are decoded in a process of their own, as elsewhere: VP8, VP9, AV1, Opus, Vorbis, AAC, MP3, FLAC and WAV. **H.264 is missing**, and with it many films on the web; elsewhere Firefox takes it from the FFmpeg of the system. Only VP8 has been played in a test so far, for the others Firefox says that it can. Sounds are computed, but **nothing is heard yet**: the way to `/dev/audio` is missing.
+- **Films and sounds** are decoded in a process of their own, as elsewhere: VP8, VP9, AV1, Opus, Vorbis, AAC, MP3, FLAC and WAV. **H.264 is missing**, and with it many films on the web; elsewhere Firefox takes it from the FFmpeg of the system. VP8, VP9 with Opus, and WAV are played in tests, for the others Firefox says that it can.
+- **Sound** goes to `/dev/audio` through `cubeb_xevyron.c`, an output for Mozilla's own library for sound. Each sound of a page is a writer of its own, and the driver mixes them. Everything is converted to 48,000 frames in two channels. About 0.1 seconds are handed over in advance. Firefox learns what has been heard, so pictures keep pace with the sound. If there is no sound card, films play without sound. There is only output: no microphone, and pages that ask for microphones and cameras get an empty list. If the sound of a film begins more than about 0.4 seconds after its pictures, Firefox loses the first 0.2 seconds of it. That lies in its own `AudioSink.cpp`, which is unchanged here.
 - **Code for pages** is written first and made executable afterwards, also in the processes for pages, where Firefox usually wants both at once. OpenBSD has the same switch.
 - **Left out** are WebGL, WebRTC (calls in the browser), printing, updates, Mozilla's experiments (Normandy), reports about crashes and its use, help for blind people, and the sandbox around the processes for pages.
 - **The first start with a new profile** keeps the drive busy for about half a minute in QEMU, because Firefox makes its databases with many small writes that it wants confirmed. After that it is quiet.
 
 What has to be done, in this order:
 
-1. **Sound** through `/dev/audio`.
-2. **H.264**, from the FFmpeg that Cinema uses.
-3. **A place in the system**: a package with an icon and a name, and rights for its processes, which are a sandbox at the same time.
-4. **Smaller things**: a dialog for colors, several files at once and kinds of files in the dialog for files, dragging to and from other programs, printing.
+1. **H.264**, from the FFmpeg that Cinema uses.
+2. **A place in the system**: a package with an icon and a name, and rights for its processes, which are a sandbox at the same time.
+3. **Smaller things**: a dialog for colors, several files at once and kinds of files in the dialog for files, dragging to and from other programs, printing.

@@ -216,6 +216,30 @@
  // Used on Android to pass the list of fonts on the device
  // to the child process
  struct SystemFontListEntry {
+--- a/dom/media/MediaManager.cpp
++++ b/dom/media/MediaManager.cpp
+@@ -2447,9 +2447,20 @@
+               mPhysicalDevices = std::move(aDevices);
+             }
+           },
+-          [](RefPtr<MediaMgrError>&& reason) {
++          [self = RefPtr(this), this, promises = mPendingDevicesPromises](
++              RefPtr<MediaMgrError>&& reason) {
++#ifdef MOZ_WEBRTC
+             MOZ_ASSERT_UNREACHABLE(
+                 "MaybeRequestPermissionAndEnumerateRawDevices does not reject");
++#endif
++            // Without WebRTC there is no access to cameras, and so no list. The
++            // page must get an answer all the same.
++            for (auto& promiseHolder : *promises) {
++              promiseHolder.Resolve(new MediaDeviceSetRefCnt(), __func__);
++            }
++            if (promises == mPendingDevicesPromises) {
++              mPendingDevicesPromises = nullptr;
++            }
+           });
+ 
+   return mPendingDevicesPromises->AppendElement()->Ensure(__func__);
 --- a/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
 +++ b/dom/media/platforms/ffmpeg/ffvpx/FFVPXRuntimeLinker.cpp
 @@ -89,7 +89,14 @@
@@ -1652,6 +1676,590 @@
  #endif
  
  #define CONFIG_H264_MEDIACODEC_DECODER_EXTRADATA 0
+--- a/media/libcubeb/src/cubeb.c
++++ b/media/libcubeb/src/cubeb.c
+@@ -84,6 +84,10 @@
+ int
+ audiotrack_init(cubeb ** context, char const * context_name);
+ #endif
++#if defined(USE_XEVYRON)
++int
++xevyron_init(cubeb ** context, char const * context_name);
++#endif
+ #if defined(USE_KAI)
+ int
+ kai_init(cubeb ** context, char const * context_name);
+@@ -211,6 +215,10 @@
+ #if defined(USE_AUDIOTRACK)
+       init_oneshot = audiotrack_init;
+ #endif
++    } else if (!strcmp(backend_name, "xevyron")) {
++#if defined(USE_XEVYRON)
++      init_oneshot = xevyron_init;
++#endif
+     } else if (!strcmp(backend_name, "kai")) {
+ #if defined(USE_KAI)
+       init_oneshot = kai_init;
+@@ -267,6 +275,9 @@
+ #endif
+ #if defined(USE_AUDIOTRACK)
+     audiotrack_init,
++#endif
++#if defined(USE_XEVYRON)
++    xevyron_init,
+ #endif
+ #if defined(USE_KAI)
+     kai_init,
+@@ -350,6 +361,9 @@
+ #endif
+ #if defined(USE_AUDIOTRACK)
+     "audiotrack",
++#endif
++#if defined(USE_XEVYRON)
++    "xevyron",
+ #endif
+ #if defined(USE_KAI)
+     "kai",
+--- /dev/null
++++ b/media/libcubeb/src/cubeb_xevyron.c
+@@ -0,0 +1,518 @@
++/*
++ * Copyright © 2026 The Xevyron OS project
++ *
++ * This program is made available under an ISC-style license.  See the
++ * accompanying file LICENSE for details.
++ *
++ * Sound output for Xevyron OS. /dev/audio takes 48,000 frames per second with
++ * two channels of 16 bits and mixes all programs. It has a queue for each
++ * writer. The driver takes one block out of it every 21 ms and is always three
++ * blocks ahead of what can be heard; if nothing was playing, it takes these
++ * three at once. There is no input.
++ */
++#include "cubeb-internal.h"
++#include "cubeb/cubeb.h"
++#include "cubeb_log.h"
++#include "cubeb_mixer.h"
++#include "cubeb_resampler.h"
++#include "cubeb_tracing.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <math.h>
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/soundcard.h>
++#include <time.h>
++#include <unistd.h>
++
++#define RATE 48000
++#define BLOCK 1024                /* what the driver takes at a time */
++#define AHEAD (3 * BLOCK)         /* taken, and not heard yet */
++#define QUEUE_MIN (2 * BLOCK)     /* one block may be late */
++#define QUEUE_MAX (12 * BLOCK)    /* the queue holds 16, so write() never waits */
++#define FIRST (4 * BLOCK)         /* less than three would begin with a gap */
++#define NS_PER_BLOCK (BLOCK * 1000000000ull / RATE)
++
++static struct cubeb_ops const xevyron_ops;
++
++struct cubeb {
++  struct cubeb_ops const * ops;
++};
++
++struct cubeb_stream {
++  /* Note: Must match cubeb_stream layout in cubeb.c. */
++  cubeb * context;
++  void * user_ptr;
++
++  cubeb_state_callback state_callback;
++  cubeb_stream_params params;
++  cubeb_resampler * resampler;
++  cubeb_mixer * mixer; /* for more than two channels */
++  int fd;
++  uint32_t queue; /* so many frames are kept in the queue */
++  void * from;    /* what the callback gives, in the channels of the stream */
++  void * two;     /* the same in two channels */
++  int16_t * out;
++
++  bool has_thread; /* only for start, stop and destroy */
++  pthread_t thread;
++
++  pthread_mutex_t lock; /* for everything below */
++  pthread_cond_t wake;
++  bool stop;
++  bool ended; /* the thread has said why */
++  float volume;
++  uint64_t written;  /* frames of the device since the beginning */
++  uint64_t taken;    /* of these the driver has so many, */
++  uint64_t taken_at; /* since this time */
++  uint64_t heard;    /* never goes back */
++};
++
++static uint64_t
++now_ns(void)
++{
++  struct timespec t;
++  clock_gettime(CLOCK_MONOTONIC, &t);
++  return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
++}
++
++/* With the lock. -> frames in the queue; brings taken and heard up to date. */
++static uint32_t
++look(cubeb_stream * s)
++{
++  int bytes = 0;
++  if (ioctl(s->fd, SNDCTL_DSP_GETODELAY, &bytes) || bytes < 0) {
++    bytes = 0;
++  }
++  uint32_t queued = (uint32_t)bytes / 4;
++  uint64_t now = now_ns(), taken = s->written - queued;
++  if (taken != s->taken) {
++    s->taken = taken;
++    s->taken_at = now;
++  }
++  /* The newest block that was taken is heard after the ones before it. */
++  uint64_t at = taken + (now - s->taken_at) * RATE / 1000000000ull;
++  at = at > AHEAD ? at - AHEAD : 0;
++  if (at > taken) {
++    at = taken;
++  }
++  if (at > s->heard) {
++    s->heard = at;
++  }
++  return queued;
++}
++
++/* With the lock. Waits until then, or until somebody wants to stop. */
++static void
++wait_until(cubeb_stream * s, uint64_t ns)
++{
++  struct timespec t = {(time_t)(ns / 1000000000ull),
++                       (long)(ns % 1000000000ull)};
++  pthread_cond_timedwait(&s->wake, &s->lock, &t);
++}
++
++static int16_t
++sample(float v)
++{
++  v *= 32767;
++  return v >= 32767 ? 32767 : v > -32768 ? (int16_t)lrintf(v) : -32768;
++}
++
++/* Two channels, 16 bits and the volume of the stream. */
++static void
++convert(cubeb_stream * s, uint32_t frames, float volume)
++{
++  bool real = s->params.format == CUBEB_SAMPLE_FLOAT32NE;
++  uint32_t channels = s->params.channels;
++  size_t size = real ? sizeof(float) : sizeof(int16_t);
++  void const * from = s->from;
++
++  if (s->mixer) {
++    cubeb_mixer_mix(s->mixer, frames, s->from, frames * channels * size, s->two,
++                    frames * 2 * size);
++    from = s->two;
++    channels = 2;
++  }
++  for (uint32_t i = 0; i < frames; i++) {
++    for (uint32_t c = 0; c < 2; c++) {
++      uint32_t k = i * channels + (channels == 2 ? c : 0);
++      s->out[i * 2 + c] =
++          sample(volume * (real ? ((float const *)from)[k]
++                                : ((int16_t const *)from)[k] / 32767.0f));
++    }
++  }
++}
++
++static bool
++write_all(int fd, int16_t const * p, uint32_t frames)
++{
++  size_t n = frames * 4;
++  char const * b = (char const *)p;
++  while (n) {
++    ssize_t r = write(fd, b, n);
++    if (r < 0 && errno == EINTR) {
++      continue;
++    }
++    if (r <= 0) {
++      return false;
++    }
++    b += r;
++    n -= (size_t)r;
++  }
++  return true;
++}
++
++static void *
++play(void * arg)
++{
++  cubeb_stream * s = arg;
++  cubeb_state end = CUBEB_STATE_STOPPED;
++  bool first = true;
++
++  CUBEB_REGISTER_THREAD("xevyron audio");
++  pthread_mutex_lock(&s->lock);
++  while (!s->stop) {
++    uint32_t queued = look(s), want = s->queue;
++    if (first && want < FIRST) {
++      want = FIRST;
++    }
++    first = false;
++    if (queued + BLOCK / 4 <= want) {
++      long ask = (long)(want - queued);
++      pthread_mutex_unlock(&s->lock);
++      long got = cubeb_resampler_fill(s->resampler, NULL, NULL, s->from, ask);
++      pthread_mutex_lock(&s->lock);
++      if (got < 0) {
++        end = CUBEB_STATE_ERROR;
++        break;
++      }
++      if (got > 0) {
++        convert(s, (uint32_t)got, s->volume);
++        if (!write_all(s->fd, s->out, (uint32_t)got)) {
++          LOG("/dev/audio: error %d", errno);
++          end = CUBEB_STATE_ERROR;
++          break;
++        }
++        s->written += (uint64_t)got;
++      }
++      if (got < ask) { /* that was all: until the last of it has been heard */
++        for (look(s); !s->stop && s->heard < s->written; look(s)) {
++          wait_until(s, now_ns() + 5000000);
++        }
++        LOG("the end: %llu frames written, %llu heard",
++            (unsigned long long)s->written, (unsigned long long)s->heard);
++        if (!s->stop) {
++          end = CUBEB_STATE_DRAINED;
++        }
++        break;
++      }
++      look(s);
++    }
++    /* The driver comes again one block after the last time. */
++    uint64_t now = now_ns(), next = s->taken_at + NS_PER_BLOCK + 500000;
++    if (!s->stop) {
++      wait_until(s, next > now ? next : now + 2000000);
++    }
++  }
++  s->ended = end != CUBEB_STATE_STOPPED;
++  pthread_mutex_unlock(&s->lock);
++  if (end != CUBEB_STATE_STOPPED) {
++    s->state_callback(s, s->user_ptr, end);
++  }
++  CUBEB_UNREGISTER_THREAD();
++  return NULL;
++}
++
++/* -> whether it was playing until now */
++static bool
++end_thread(cubeb_stream * s)
++{
++  if (!s->has_thread) {
++    return false;
++  }
++  pthread_mutex_lock(&s->lock);
++  s->stop = true;
++  pthread_cond_signal(&s->wake);
++  pthread_mutex_unlock(&s->lock);
++  pthread_join(s->thread, NULL);
++  s->has_thread = false;
++  return !s->ended;
++}
++
++/* ---- streams ---- */
++static void
++xevyron_stream_destroy(cubeb_stream * s)
++{
++  end_thread(s);
++  if (s->fd >= 0) {
++    close(s->fd); /* the driver plays what it has */
++  }
++  if (s->resampler) {
++    cubeb_resampler_destroy(s->resampler);
++  }
++  if (s->mixer) {
++    cubeb_mixer_destroy(s->mixer);
++  }
++  pthread_cond_destroy(&s->wake);
++  pthread_mutex_destroy(&s->lock);
++  free(s->from);
++  free(s->two);
++  free(s->out);
++  free(s);
++}
++
++static int
++xevyron_stream_init(cubeb * context, cubeb_stream ** stream,
++                    char const * stream_name, cubeb_devid input_device,
++                    cubeb_stream_params * input_stream_params,
++                    cubeb_devid output_device,
++                    cubeb_stream_params * output_stream_params,
++                    unsigned int latency, cubeb_data_callback data_callback,
++                    cubeb_state_callback state_callback, void * user_ptr)
++{
++  (void)stream_name;
++  (void)input_device;
++  (void)output_device;
++  if (input_stream_params || !output_stream_params) {
++    return CUBEB_ERROR_NOT_SUPPORTED;
++  }
++  if (output_stream_params->format != CUBEB_SAMPLE_FLOAT32NE &&
++      output_stream_params->format != CUBEB_SAMPLE_S16NE) {
++    return CUBEB_ERROR_INVALID_FORMAT;
++  }
++
++  cubeb_stream * s = calloc(1, sizeof *s);
++  if (!s) {
++    return CUBEB_ERROR;
++  }
++  s->context = context;
++  s->user_ptr = user_ptr;
++  s->state_callback = state_callback;
++  s->params = *output_stream_params;
++  s->volume = 1;
++  pthread_mutex_init(&s->lock, NULL);
++  pthread_condattr_t steady;
++  pthread_condattr_init(&steady);
++  pthread_condattr_setclock(&steady, CLOCK_MONOTONIC);
++  pthread_cond_init(&s->wake, &steady);
++  pthread_condattr_destroy(&steady);
++
++  /* What the driver has taken counts as well. */
++  uint64_t frames = (uint64_t)latency * RATE / s->params.rate;
++  frames = frames > AHEAD ? frames - AHEAD : 0;
++  s->queue = frames < QUEUE_MIN   ? QUEUE_MIN
++             : frames > QUEUE_MAX ? QUEUE_MAX
++                                  : (uint32_t)frames;
++
++  size_t most = QUEUE_MAX;
++  s->from = calloc(most * s->params.channels, sizeof(float));
++  s->two = calloc(most * 2, sizeof(float));
++  s->out = calloc(most * 2, sizeof(int16_t));
++  if (s->params.channels > 2) {
++    s->mixer = cubeb_mixer_create(s->params.format, s->params.channels,
++                                  s->params.layout, 2, CUBEB_LAYOUT_STEREO);
++  }
++  /* For the resampler the parameters are those of the device, and the target
++   * is the rate at which the callback works. */
++  cubeb_stream_params device = s->params;
++  device.rate = RATE;
++  s->resampler = cubeb_resampler_create(
++      s, NULL, &device, s->params.rate, data_callback, user_ptr,
++      CUBEB_RESAMPLER_QUALITY_DESKTOP, CUBEB_RESAMPLER_RECLOCK_NONE);
++  s->fd = open("/dev/audio", O_WRONLY | O_CLOEXEC);
++  if (s->fd < 0 || !s->from || !s->two || !s->out || !s->resampler ||
++      (s->params.channels > 2 && !s->mixer)) {
++    LOG("no stream, error %d", errno);
++    xevyron_stream_destroy(s);
++    return CUBEB_ERROR;
++  }
++  *stream = s;
++  return CUBEB_OK;
++}
++
++static int
++xevyron_stream_start(cubeb_stream * s)
++{
++  if (s->has_thread) {
++    pthread_mutex_lock(&s->lock);
++    bool ended = s->ended;
++    pthread_mutex_unlock(&s->lock);
++    if (!ended) {
++      return CUBEB_OK;
++    }
++    end_thread(s);
++  }
++  s->stop = s->ended = false;
++  s->state_callback(s, s->user_ptr, CUBEB_STATE_STARTED);
++  if (pthread_create(&s->thread, NULL, play, s)) {
++    s->state_callback(s, s->user_ptr, CUBEB_STATE_ERROR);
++    return CUBEB_ERROR;
++  }
++  s->has_thread = true;
++  return CUBEB_OK;
++}
++
++static int
++xevyron_stream_stop(cubeb_stream * s)
++{
++  if (end_thread(s)) {
++    s->state_callback(s, s->user_ptr, CUBEB_STATE_STOPPED);
++  }
++  return CUBEB_OK;
++}
++
++static int
++xevyron_stream_get_position(cubeb_stream * s, uint64_t * position)
++{
++  pthread_mutex_lock(&s->lock);
++  look(s);
++  *position = s->heard * s->params.rate / RATE;
++  pthread_mutex_unlock(&s->lock);
++  return CUBEB_OK;
++}
++
++static int
++xevyron_stream_get_latency(cubeb_stream * s, uint32_t * latency)
++{
++  pthread_mutex_lock(&s->lock);
++  look(s);
++  *latency = (uint32_t)((s->written - s->heard) * s->params.rate / RATE);
++  pthread_mutex_unlock(&s->lock);
++  return CUBEB_OK;
++}
++
++static int
++xevyron_stream_set_volume(cubeb_stream * s, float volume)
++{
++  pthread_mutex_lock(&s->lock);
++  s->volume = volume;
++  pthread_mutex_unlock(&s->lock);
++  return CUBEB_OK;
++}
++
++/* ---- the device ---- */
++static char const *
++xevyron_get_backend_id(cubeb * context)
++{
++  (void)context;
++  return "xevyron";
++}
++
++static int
++xevyron_get_max_channel_count(cubeb * context, uint32_t * max_channels)
++{
++  (void)context;
++  *max_channels = 2;
++  return CUBEB_OK;
++}
++
++static int
++xevyron_get_min_latency(cubeb * context, cubeb_stream_params params,
++                        uint32_t * latency_frames)
++{
++  (void)context;
++  *latency_frames =
++      (uint32_t)((uint64_t)(AHEAD + QUEUE_MIN) * params.rate / RATE);
++  return CUBEB_OK;
++}
++
++static int
++xevyron_get_preferred_sample_rate(cubeb * context, uint32_t * rate)
++{
++  (void)context;
++  *rate = RATE;
++  return CUBEB_OK;
++}
++
++static int
++xevyron_enumerate_devices(cubeb * context, cubeb_device_type type,
++                          cubeb_device_collection * collection)
++{
++  (void)context;
++  collection->count = 0;
++  collection->device = NULL;
++  if (!(type & CUBEB_DEVICE_TYPE_OUTPUT)) {
++    return CUBEB_OK;
++  }
++  cubeb_device_info * d = calloc(1, sizeof *d);
++  if (!d) {
++    return CUBEB_ERROR;
++  }
++  d->device_id = "/dev/audio";
++  d->devid = (cubeb_devid)d->device_id;
++  d->friendly_name = "Sound output";
++  d->group_id = d->device_id;
++  d->vendor_name = "";
++  d->type = CUBEB_DEVICE_TYPE_OUTPUT;
++  d->state = CUBEB_DEVICE_STATE_ENABLED;
++  d->preferred = CUBEB_DEVICE_PREF_ALL;
++  d->format = d->default_format = CUBEB_DEVICE_FMT_S16NE;
++  d->max_channels = 2;
++  d->default_rate = d->min_rate = d->max_rate = RATE;
++  d->latency_lo = AHEAD + QUEUE_MIN;
++  d->latency_hi = AHEAD + QUEUE_MAX;
++  collection->device = d;
++  collection->count = 1;
++  return CUBEB_OK;
++}
++
++static int
++xevyron_device_collection_destroy(cubeb * context,
++                                  cubeb_device_collection * collection)
++{
++  (void)context;
++  free(collection->device);
++  collection->device = NULL;
++  collection->count = 0;
++  return CUBEB_OK;
++}
++
++static void
++xevyron_destroy(cubeb * context)
++{
++  free(context);
++}
++
++int
++xevyron_init(cubeb ** context, char const * context_name)
++{
++  (void)context_name;
++  /* It can be opened in a computer without sound too, but not written to. One
++   * byte is less than a frame, so nothing is played. */
++  int fd = open("/dev/audio", O_WRONLY | O_CLOEXEC);
++  if (fd < 0) {
++    return CUBEB_ERROR;
++  }
++  bool there = write(fd, "", 1) == 0;
++  close(fd);
++  if (!there) {
++    return CUBEB_ERROR;
++  }
++  *context = malloc(sizeof **context);
++  if (!*context) {
++    return CUBEB_ERROR;
++  }
++  (*context)->ops = &xevyron_ops;
++  return CUBEB_OK;
++}
++
++static struct cubeb_ops const xevyron_ops = {
++    .init = xevyron_init,
++    .get_backend_id = xevyron_get_backend_id,
++    .get_max_channel_count = xevyron_get_max_channel_count,
++    .get_min_latency = xevyron_get_min_latency,
++    .get_preferred_sample_rate = xevyron_get_preferred_sample_rate,
++    .enumerate_devices = xevyron_enumerate_devices,
++    .device_collection_destroy = xevyron_device_collection_destroy,
++    .destroy = xevyron_destroy,
++    .stream_init = xevyron_stream_init,
++    .stream_destroy = xevyron_stream_destroy,
++    .stream_start = xevyron_stream_start,
++    .stream_stop = xevyron_stream_stop,
++    .stream_get_position = xevyron_stream_get_position,
++    .stream_get_latency = xevyron_stream_get_latency,
++    .stream_set_volume = xevyron_stream_set_volume,
++};
+--- a/media/libcubeb/src/moz.build
++++ b/media/libcubeb/src/moz.build
+@@ -64,6 +64,16 @@
+     if CONFIG['OS_ARCH'] == 'OpenBSD':
+         DEFINES['DISABLE_LIBSNDIO_DLOPEN'] = True
+ 
++if CONFIG['MOZ_WIDGET_TOOLKIT'] == 'xevyron':
++    SOURCES += [
++        'cubeb_resampler.cpp',
++        'cubeb_xevyron.c',
++    ]
++    USE_LIBS += [
++        'speex',
++    ]
++    DEFINES['USE_XEVYRON'] = True
++
+ if CONFIG['MOZ_AUDIOUNIT_RUST']:
+     SOURCES += [
+         'cubeb_audiounit.cpp',
 --- a/mfbt/Vector.h
 +++ b/mfbt/Vector.h
 @@ -1127,6 +1127,11 @@

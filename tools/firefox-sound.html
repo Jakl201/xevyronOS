@@ -1,0 +1,24 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sound</title></head><body><!-- The page of the group firefox_sound: it plays one thing after the other and says on the standard output when. The test records the sound card. -->
+<script>
+const say = x => dump('SAID ' + x + '\n'), wait = ms => new Promise(r => setTimeout(r, ms)), on = (o, e) => new Promise((r, f) => { o.addEventListener(e, r, {once: true}); o.addEventListener('error', () => f(o.error?.message ?? 'error'), {once: true}); });
+function wav(rate, channels, seconds, f) { // f: time, channel -> -1 to 1
+  const n = Math.round(rate * seconds), b = new DataView(new ArrayBuffer(44 + n * channels * 2)), t = (at, s) => [...s].forEach((c, i) => b.setUint8(at + i, c.charCodeAt()));
+  t(0, 'RIFF'); b.setUint32(4, 36 + n * channels * 2, true); t(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, channels, true); b.setUint32(24, rate, true); b.setUint32(28, rate * channels * 2, true); b.setUint16(32, channels * 2, true); b.setUint16(34, 16, true); t(36, 'data'); b.setUint32(40, n * channels * 2, true);
+  for (let i = 0; i < n; i++) for (let c = 0; c < channels; c++) b.setInt16(44 + (i * channels + c) * 2, 32767 * f(i / rate, c), true);
+  return URL.createObjectURL(new Blob([b], {type: 'audio/wav'}));
+}
+const tone = (hz, t) => Math.sin(2 * Math.PI * hz * t) / 2;
+async function until(a, seconds) { while (a.currentTime < seconds) await wait(4); a.pause(); const t = a.currentTime; await wait(150); say(`stands ${t.toFixed(3)} ${a.currentTime.toFixed(3)}`); }
+async function all() {
+  let a = new Audio(wav(44100, 1, 5.5, t => t % 1 < .1 ? tone(1000, t) : 0)), t = performance.now(); // another rate and one channel: a beep at every full second
+  await a.play(); await on(a, 'ended'); say(`beeps ${((performance.now() - t) / 1000).toFixed(3)}`); await wait(700);
+  a = new Audio(wav(48000, 2, 10, (t, c) => tone(c ? 880 : 440, t))); await a.play(); await until(a, 1.5); await wait(700); // left and right, stopped
+  a.volume = .5; await a.play(); await until(a, 3); await wait(700); // it goes on, half as loud
+  a.muted = true; await a.play(); await wait(500); a.pause(); await wait(700); // silence
+  const c = new AudioContext(), o = new OscillatorNode(c, {frequency: 600}), g = new GainNode(c, {gain: .5}); o.connect(g).connect(c.destination); await c.resume(); say(`context ${c.sampleRate} ${c.state}`); o.start(); o.stop(c.currentTime + 1); await on(o, 'ended'); await wait(700); await c.close();
+  const x = new Audio(wav(48000, 1, 1.5, t => tone(500, t))), y = new Audio(wav(44100, 1, 1.5, t => tone(700, t))); await Promise.all([x.play(), y.play()]); await Promise.all([on(x, 'ended'), on(y, 'ended')]); await wait(700); // two at once
+  const v = document.createElement('video'); v.src = 'film.webm'; document.body.append(v); await v.play(); await on(v, 'ended'); say(`film ${v.duration.toFixed(3)} ${v.getVideoPlaybackQuality().droppedVideoFrames} of ${v.getVideoPlaybackQuality().totalVideoFrames}`); await wait(700);
+  say(`devices ${(await navigator.mediaDevices.enumerateDevices()).length}`);
+}
+all().then(() => say('end'), e => say('end with ' + e));
+</script></body></html>
