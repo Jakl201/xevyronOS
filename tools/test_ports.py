@@ -107,7 +107,9 @@ def cinema_plays(t):
     sh('open /home/film.mp4'); w = v.window('film.mp4'); t.ok('H.264 is played', wait(lambda: says(v)[0] > 20), says(v)); t.ok('to its end', wait(lambda: says(v)[3] == 'ended', 6), says(v)); n = says(v); t.ok('with all its pictures', n[0] == n[1] == 50, n); t.shot(v, 'cinema'); v.key('alt-f4'); v.gone('film.mp4')
     sh('open /home/vp9.webm'); t.ok('VP9 and Opus', wait(lambda: says(v)[0] > 30 and abs(says(v)[2]) < 60), says(v)); v.key('alt-f4'); v.gone('vp9.webm')
     sh('open /home/flash.mp4'); v.window('flash.mp4'); wait(lambda: says(v)[0] > 10); v.key('spc'); time.sleep(.2); a = says(v); time.sleep(.5); t.ok('Space stops it', a[3] == 'stands' and says(v) == a, (a, says(v))); v.key('spc'); t.ok('and goes on', wait(lambda: says(v)[0] > a[0] and says(v)[3] == 'plays'))
-    v.key('f'); t.ok('F fills the screen', wait(lambda: ' full ' in sh('windows'), 2), sh('windows')); wait(lambda: ':pause' not in v.texts(), 5); s = picture(t.shot(v, 'cinema-full')); W, H = v.size; t.ok('the picture reaches the edges, without bar, dock or pointer', all(near(s.getpixel(p), (0x20, 0x30, 0x40)) or near(s.getpixel(p), (255, 255, 255)) for p in ((3, H // 2), (W - 4, H // 2), (W // 2, H // 2), (W // 2, H - H // 9))) and ':pause' not in v.texts(), v.texts())
+    v.key('f'); t.ok('F fills the screen', wait(lambda: ' full ' in sh('windows'), 2), sh('windows')); wait(lambda: ':pause' not in v.texts(), 5); W, H = v.size
+    def edges(): s = picture(t.shot(v, 'cinema-full')); return all(near(s.getpixel(p), (0x20, 0x30, 0x40)) or near(s.getpixel(p), (255, 255, 255)) for p in ((3, H // 2), (W - 4, H // 2), (W // 2, H // 2), (W // 2, H - H // 9)))
+    t.ok('the picture reaches the edges, without bar, dock or pointer', wait(edges, 2) and ':pause' not in v.texts(), v.texts()) # the program has already written its texts when its picture is still on the way
     v.move(W // 2 + 40, H // 2); t.ok('the controls come back with the pointer', wait(lambda: ':pause' in v.texts(), 2)); v.key('esc'); t.ok('Escape leaves the full screen', wait(lambda: ' full ' not in sh('windows'), 2)); v.key('left'); t.ok('back to the beginning', wait(lambda: '0:00' in v.texts() or '0:01' in v.texts(), 2), v.texts()); v.key('right'); t.ok('a jump behind the end ends it', wait(lambda: says(v)[3] == 'ended', 3), says(v))
     far = []
     def early(n): # it plays, with new pictures, and the time is one near the beginning
@@ -123,11 +125,13 @@ def cinema_plays(t):
 def cinema_sound(t):
     """The film flashes and beeps at every full second: the recording of the sound card has the beeps in their places, also after a pause and a jump."""
     import numpy as np
-    rec = os.path.join(TMP, 'cinema-%d.wav' % os.getpid()); v = cinema(t, 'cinemasound', {'flash.mp4': None}, extra=vm.sound('wav,path=%s,out.frequency=48000,out.channels=2' % rec.replace('\\', '/')), smp=4); v.sh('volume 100; open /home/flash.mp4'); v.window('flash.mp4'); far = []
+    rec = os.path.join(TMP, 'cinema-%d.wav' % os.getpid()); lost = rec + '.log'; v = cinema(t, 'cinemasound', {'flash.mp4': None}, extra=vm.sound('wav,path=%s,out.frequency=48000,out.channels=2' % rec.replace('\\', '/')) + ['-trace', 'enable=hda_audio_overrun', '-D', lost], smp=4); v.sh('volume 100; open /home/flash.mp4'); v.window('flash.mp4'); far = []
     for _ in range(12): time.sleep(.25); far.append(says(v))
     t.ok('picture and sound are together within one picture', all(abs(x[2]) <= 45 for x in far[2:]), far); t.ok('no picture is left out', far[-1][0] >= far[-1][1] - 1, far[-1]); v.key('spc'); time.sleep(.7); v.key('spc'); time.sleep(1.2); v.key('left'); t.ok('it plays to the end', wait(lambda: says(v)[3] == 'ended', 12), says(v)); time.sleep(.3); v.close()
     d = np.abs(np.frombuffer(open(rec, 'rb').read()[44:], '<i2').reshape(-1, 2)[:, 0].astype(float)); discard(rec); k = np.flatnonzero(d > 1500); at = [k[0]] + [b for a, b in zip(k, k[1:]) if b - a > 4800]; at = [x / 48000 for x in at]; gaps = [round(b - a, 3) for a, b in zip(at, at[1:])]
-    t.ok('the beeps come every second', len(at) >= 10 and all(abs(g - 1) < .02 for g in gaps[:1] + gaps[-6:]), gaps); t.ok('the first one is whole: nothing breaks off at the beginning', all((d[int(at[0] * 48000) + i:int(at[0] * 48000) + i + 480] > 1500).any() for i in range(0, 4800, 480)), at[0])
+    # When this computer halts for a moment, the sound card of QEMU throws its buffer of 2,048 samples away and says so. Only as often as it says so a beep may come earlier by just that much.
+    drops = open(lost, errors='replace').read().count('hda_audio_overrun') if os.path.exists(lost) else 0; discard(lost) if os.path.exists(lost) else 0; wrong = [g for g in gaps[:1] + gaps[-6:] if abs(g - 1) >= .02]
+    t.ok('the beeps come every second', len(at) >= 10 and len(wrong) <= drops and all(abs(g - 1 + 2048 / 48000) < .002 for g in wrong), (gaps, drops)); t.ok('the first one is whole: nothing breaks off at the beginning', all((d[int(at[0] * 48000) + i:int(at[0] * 48000) + i + 480] > 1500).any() for i in range(0, 4800, 480)), at[0])
 
 @group(70)
 def cinema_trouble(t):

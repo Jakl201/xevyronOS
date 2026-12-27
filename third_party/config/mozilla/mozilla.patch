@@ -1,3 +1,39 @@
+--- a/browser/app/profile/firefox.js
++++ b/browser/app/profile/firefox.js
+@@ -2875,6 +2875,10 @@
+ pref("app.normandy.shieldLearnMoreUrl", "https://support.mozilla.org/1/firefox/%VERSION%/%OS%/%LOCALE%/shield");
+ pref("app.normandy.last_seen_buildid", "");
+ pref("app.normandy.onsync_skew_sec", 600);
++#ifdef MOZ_WIDGET_XEVYRON
++  // Nothing is sent to Mozilla, so there is no notice about it to wait for.
++  pref("datareporting.policy.dataSubmissionEnabled", false);
++#endif
+ #ifdef MOZ_DATA_REPORTING
+   pref("app.shield.optoutstudies.enabled", true);
+ #else
+--- a/browser/base/content/browser-customtitlebar.js
++++ b/browser/base/content/browser-customtitlebar.js
+@@ -28,6 +28,7 @@
+     switch (AppConstants.MOZ_WIDGET_TOOLKIT) {
+       case "windows":
+       case "cocoa":
++      case "xevyron":
+         isSupported = true;
+         break;
+       case "gtk":
+--- a/browser/components/BrowserComponents.manifest
++++ b/browser/components/BrowserComponents.manifest
+@@ -14,6 +14,10 @@
+ # Browser global components initializing before UI startup
+ category browser-before-ui-startup resource:///modules/sessionstore/SessionStore.sys.mjs SessionStore.init
+ category browser-before-ui-startup resource:///modules/BuiltInThemes.sys.mjs BuiltInThemes.maybeInstallActiveBuiltInTheme
++#if defined(MOZ_WIDGET_XEVYRON) && !defined(MOZ_NORMANDY)
++# Normandy would start this. Without it the page for new tabs waits forever.
++category browser-before-ui-startup resource://nimbus/ExperimentAPI.sys.mjs ExperimentAPI.init
++#endif
+ #ifdef MOZ_NORMANDY
+ category browser-before-ui-startup resource://normandy/Normandy.sys.mjs Normandy.init
+ #endif
 --- a/browser/components/StartupTelemetry.sys.mjs
 +++ b/browser/components/StartupTelemetry.sys.mjs
 @@ -89,7 +89,7 @@
@@ -9,6 +45,24 @@
        tasks.push(() => this.desktopEntryStatus());
      }
  
+--- a/browser/components/preferences/main.js
++++ b/browser/components/preferences/main.js
+@@ -127,11 +127,10 @@
+   },
+ ]);
+ 
+-if (AppConstants.HAVE_SHELL_SERVICE) {
+-  Preferences.addAll([
+-    { id: "browser.shell.checkDefaultBrowser", type: "bool" },
+-  ]);
+-}
++// Without a shell service nobody sees it, but the settings below refer to it.
++Preferences.addAll([
++  { id: "browser.shell.checkDefaultBrowser", type: "bool" },
++]);
+ 
+ Preferences.addSetting({
+   id: "privateBrowsingAutoStart",
 --- a/browser/components/shell/ShellService.sys.mjs
 +++ b/browser/components/shell/ShellService.sys.mjs
 @@ -1187,12 +1187,21 @@
@@ -45,6 +99,35 @@
  @RESPATH@/fonts/*
  #endif
  @RESPATH@/hyphenation/*
+--- a/browser/themes/windows/browser.css
++++ b/browser/themes/windows/browser.css
+@@ -92,6 +92,26 @@
+   align-items: stretch;
+ }
+ 
++/* Xevyron OS uses this theme too. Its desktop draws the buttons itself, at the
++ * upper left of the window, and needs that corner. */
++@media (-moz-platform: linux) {
++  .titlebar-buttonbox-container {
++    display: none !important;
++  }
++
++  :root[customtitlebar] {
++    #navigator-toolbox:not([tabs-hidden]) > #TabsToolbar > .titlebar-spacer[type="pre-tabs"],
++    #navigator-toolbox[tabs-hidden] > #nav-bar > .titlebar-spacer[type="pre-tabs"] {
++      display: flex !important;
++      width: 84px;
++    }
++
++    #toolbar-menubar:not([inactive]) {
++      padding-inline-start: 84px;
++    }
++  }
++}
++
+ /* Window control buttons */
+ 
+ .titlebar-button {
 --- a/build/gyp_base.mozbuild
 +++ b/build/gyp_base.mozbuild
 @@ -23,6 +23,7 @@
@@ -100,6 +183,28 @@
  #elif defined(__sun__)
  #  include "md/_solaris.cfg"
  #else
+--- a/dom/events/ShortcutKeyDefinitions.cpp
++++ b/dom/events/ShortcutKeyDefinitions.cpp
+@@ -3,6 +3,12 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "ShortcutKeys.h"
++
++#ifdef MOZ_WIDGET_XEVYRON
++// The programs of Xevyron OS use the keys that Windows uses. Only this file
++// may take the one for the other.
++#  define XP_WIN 1
++#endif
+ 
+ #if !defined(XP_WIN) && !defined(MOZ_WIDGET_COCOA) && \
+     !defined(MOZ_WIDGET_GTK) && !defined(MOZ_WIDGET_ANDROID)
+@@ -780,3 +786,6 @@
+ }  // namespace mozilla
+ 
+ #undef USE_EMACS_KEY_BINDINGS
++#ifdef MOZ_WIDGET_XEVYRON
++#  undef XP_WIN
++#endif
 --- a/dom/ipc/PContent.ipdl
 +++ b/dom/ipc/PContent.ipdl
 @@ -202,7 +202,7 @@
@@ -764,6 +869,37 @@
        FontType::FREETYPE;
  #else
        FontType::FONTCONFIG;
+--- a/gfx/webrender_bindings/RenderCompositorSWGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorSWGL.cpp
+@@ -56,7 +56,7 @@
+ 
+ bool RenderCompositorSWGL::BeginFrame() {
+   mRenderWidgetSize = Some(mWidget->GetClientSize());
+-#ifdef MOZ_WIDGET_GTK
++#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+   if (mLastRenderWidgetSize != mRenderWidgetSize.value()) {
+     mLastRenderWidgetSize = mRenderWidgetSize.value();
+     mRequestFullRender = true;
+@@ -264,7 +264,7 @@
+ #if defined(MOZ_WIDGET_ANDROID)
+   // XXX Add partial present support.
+   return true;
+-#elif defined(MOZ_WIDGET_GTK)
++#elif defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+   // We're requested to do full render after Resume() on Wayland.
+   if (mRequestFullRender) {
+     mRequestFullRender = false;
+--- a/gfx/webrender_bindings/RenderCompositorSWGL.h
++++ b/gfx/webrender_bindings/RenderCompositorSWGL.h
+@@ -67,7 +67,7 @@
+   RefPtr<gfx::DataSourceSurface> mSurface;
+   uint8_t* mMappedData = nullptr;
+   int32_t mMappedStride = 0;
+-#ifdef MOZ_WIDGET_GTK
++#if defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+   // On Wayland we need to request full render if widget size is changed
+   // because SW rendering backend reallocates and clears target surface.
+   LayoutDeviceIntSize mLastRenderWidgetSize;
 --- a/gfx/webrender_bindings/src/moz2d_renderer.rs
 +++ b/gfx/webrender_bindings/src/moz2d_renderer.rs
 @@ -22,7 +22,6 @@
@@ -1613,6 +1749,15 @@
    value: true
  #else
    value: false
+@@ -19468,7 +19468,7 @@
+ # Does the access key by itself focus the menu bar?
+ - name: ui.key.menuAccessKeyFocuses
+   type: bool
+-#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK)
++#if defined(XP_WIN) || defined(MOZ_WIDGET_GTK) || defined(MOZ_WIDGET_XEVYRON)
+   # On Windows and Linux, we now default to showing the menu bar only when alt
+   # is pressed.
+   value: true
 --- a/mozglue/misc/TimeStamp_posix.cpp
 +++ b/mozglue/misc/TimeStamp_posix.cpp
 @@ -11,7 +11,9 @@
@@ -3912,9 +4057,34 @@
  #else
    "other",
  #endif
+--- a/toolkit/modules/Troubleshoot.sys.mjs
++++ b/toolkit/modules/Troubleshoot.sys.mjs
+@@ -474,7 +474,10 @@
+   },
+ 
+   async environmentVariables(done) {
+-    if (AppConstants.platform == "android") {
++    if (
++      AppConstants.platform == "android" ||
++      AppConstants.MOZ_WIDGET_TOOLKIT == "xevyron"
++    ) {
+       // Subprocess is not available.
+       done({});
+       return;
 --- a/toolkit/xre/nsAppRunner.cpp
 +++ b/toolkit/xre/nsAppRunner.cpp
-@@ -2226,7 +2226,8 @@
+@@ -3,6 +3,10 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "mozilla/dom/ContentParent.h"
++
++#ifdef MOZ_WIDGET_XEVYRON
++#  include <xevyron/window.h>
++#endif
+ #include "mozilla/dom/ContentChild.h"
+ #include "mozilla/ipc/GeckoChildProcessHost.h"
+ 
+@@ -2226,7 +2230,8 @@
           (const char*)gAppData->name);
  #endif
  
@@ -3924,13 +4094,15 @@
    printf("  --headless         Run without a GUI.\n");
  #endif
  
-@@ -4381,9 +4382,14 @@
+@@ -4381,9 +4386,16 @@
    if (CheckArg("headless") || CheckArgExists("screenshot")) {
      PR_SetEnv("MOZ_HEADLESS=1");
    }
 +#ifdef MOZ_WIDGET_XEVYRON
-+  // widget/xevyron has no windows yet, so there is no other way to run.
-+  PR_SetEnv("MOZ_HEADLESS=1");
++  // Without a desktop, as in a text console, there is no other way to run.
++  if (!gfxPlatform::IsHeadless() && xw_connect() < 0) {
++    PR_SetEnv("MOZ_HEADLESS=1");
++  }
 +#endif
  
    if (gfxPlatform::IsHeadless()) {
@@ -4318,8 +4490,248 @@
 +
 +#endif  // widget_xevyron_GfxInfo_h
 --- /dev/null
++++ b/widget/xevyron/Keys.cpp
+@@ -0,0 +1,212 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "Keys.h"
++
++#include <iterator>
++
++#include "mozilla/TextEvents.h"
++#include "mozilla/WidgetUtils.h"
++#include "mozilla/dom/KeyboardEventBinding.h"
++#include "nsString.h"
++
++using namespace mozilla;
++using namespace mozilla::dom::KeyboardEvent_Binding;
++
++namespace {
++
++// The numbers are those of enum keycode in <xevyron/abi.h>, which cannot be
++// included here: it names types that Mozilla's headers name as well.
++struct Key {
++  uint8_t mCode;
++  CodeNameIndex mPlace;
++  KeyNameIndex mName;  // KEY_NAME_INDEX_USE_STRING: it gives a letter
++  uint32_t mKeyCode;   // of a keyboard for the US
++};
++
++#define LETTER(code, place, vk) \
++  {code, CODE_NAME_INDEX_##place, KEY_NAME_INDEX_USE_STRING, DOM_VK_##vk}
++#define NAMED(code, place, name, vk) \
++  {code, CODE_NAME_INDEX_##place, KEY_NAME_INDEX_##name, DOM_VK_##vk}
++
++constexpr Key kKeys[] = {
++    NAMED(1, Escape, Escape, ESCAPE),
++    LETTER(2, Digit1, 1),
++    LETTER(3, Digit2, 2),
++    LETTER(4, Digit3, 3),
++    LETTER(5, Digit4, 4),
++    LETTER(6, Digit5, 5),
++    LETTER(7, Digit6, 6),
++    LETTER(8, Digit7, 7),
++    LETTER(9, Digit8, 8),
++    LETTER(10, Digit9, 9),
++    LETTER(11, Digit0, 0),
++    LETTER(12, Minus, HYPHEN_MINUS),
++    LETTER(13, Equal, EQUALS),
++    NAMED(14, Backspace, Backspace, BACK_SPACE),
++    NAMED(15, Tab, Tab, TAB),
++    LETTER(16, KeyQ, Q),
++    LETTER(17, KeyW, W),
++    LETTER(18, KeyE, E),
++    LETTER(19, KeyR, R),
++    LETTER(20, KeyT, T),
++    LETTER(21, KeyY, Y),
++    LETTER(22, KeyU, U),
++    LETTER(23, KeyI, I),
++    LETTER(24, KeyO, O),
++    LETTER(25, KeyP, P),
++    LETTER(26, BracketLeft, OPEN_BRACKET),
++    LETTER(27, BracketRight, CLOSE_BRACKET),
++    NAMED(28, Enter, Enter, RETURN),
++    NAMED(29, ControlLeft, Control, CONTROL),
++    LETTER(30, KeyA, A),
++    LETTER(31, KeyS, S),
++    LETTER(32, KeyD, D),
++    LETTER(33, KeyF, F),
++    LETTER(34, KeyG, G),
++    LETTER(35, KeyH, H),
++    LETTER(36, KeyJ, J),
++    LETTER(37, KeyK, K),
++    LETTER(38, KeyL, L),
++    LETTER(39, Semicolon, SEMICOLON),
++    LETTER(40, Quote, QUOTE),
++    LETTER(41, Backquote, BACK_QUOTE),
++    NAMED(42, ShiftLeft, Shift, SHIFT),
++    LETTER(43, Backslash, BACK_SLASH),
++    LETTER(44, KeyZ, Z),
++    LETTER(45, KeyX, X),
++    LETTER(46, KeyC, C),
++    LETTER(47, KeyV, V),
++    LETTER(48, KeyB, B),
++    LETTER(49, KeyN, N),
++    LETTER(50, KeyM, M),
++    LETTER(51, Comma, COMMA),
++    LETTER(52, Period, PERIOD),
++    LETTER(53, Slash, SLASH),
++    NAMED(54, ShiftRight, Shift, SHIFT),
++    LETTER(55, NumpadMultiply, MULTIPLY),
++    NAMED(56, AltLeft, Alt, ALT),
++    LETTER(57, Space, SPACE),
++    NAMED(58, CapsLock, CapsLock, CAPS_LOCK),
++    NAMED(59, F1, F1, F1),
++    NAMED(60, F2, F2, F2),
++    NAMED(61, F3, F3, F3),
++    NAMED(62, F4, F4, F4),
++    NAMED(63, F5, F5, F5),
++    NAMED(64, F6, F6, F6),
++    NAMED(65, F7, F7, F7),
++    NAMED(66, F8, F8, F8),
++    NAMED(67, F9, F9, F9),
++    NAMED(68, F10, F10, F10),
++    NAMED(69, NumLock, NumLock, NUM_LOCK),
++    NAMED(70, ScrollLock, ScrollLock, SCROLL_LOCK),
++    LETTER(71, Numpad7, NUMPAD7),
++    LETTER(72, Numpad8, NUMPAD8),
++    LETTER(73, Numpad9, NUMPAD9),
++    LETTER(74, NumpadSubtract, SUBTRACT),
++    LETTER(75, Numpad4, NUMPAD4),
++    LETTER(76, Numpad5, NUMPAD5),
++    LETTER(77, Numpad6, NUMPAD6),
++    LETTER(78, NumpadAdd, ADD),
++    LETTER(79, Numpad1, NUMPAD1),
++    LETTER(80, Numpad2, NUMPAD2),
++    LETTER(81, Numpad3, NUMPAD3),
++    LETTER(82, Numpad0, NUMPAD0),
++    LETTER(83, NumpadDecimal, DECIMAL),
++    LETTER(86, IntlBackslash, LESS_THAN),
++    NAMED(87, F11, F11, F11),
++    NAMED(88, F12, F12, F12),
++    NAMED(96, NumpadEnter, Enter, RETURN),
++    NAMED(97, ControlRight, Control, CONTROL),
++    LETTER(98, NumpadDivide, DIVIDE),
++    NAMED(99, AltRight, AltGraph, ALTGR),
++    NAMED(100, Home, Home, HOME),
++    NAMED(101, ArrowUp, ArrowUp, UP),
++    NAMED(102, PageUp, PageUp, PAGE_UP),
++    NAMED(103, ArrowLeft, ArrowLeft, LEFT),
++    NAMED(104, ArrowRight, ArrowRight, RIGHT),
++    NAMED(105, End, End, END),
++    NAMED(106, ArrowDown, ArrowDown, DOWN),
++    NAMED(107, PageDown, PageDown, PAGE_DOWN),
++    NAMED(108, Insert, Insert, INSERT),
++    NAMED(109, Delete, Delete, DELETE),
++    NAMED(110, MetaLeft, Meta, META),
++    NAMED(111, MetaRight, Meta, META),
++    NAMED(112, ContextMenu, ContextMenu, CONTEXT_MENU),
++};
++
++// What a key of the number pad does while it gives no digit.
++KeyNameIndex Unlocked(int aCode, uint32_t& aKeyCode) {
++  static constexpr struct {
++    uint8_t mCode;
++    KeyNameIndex mName;
++    uint32_t mKeyCode;
++  } kPad[] = {
++      {71, KEY_NAME_INDEX_Home, DOM_VK_HOME},
++      {72, KEY_NAME_INDEX_ArrowUp, DOM_VK_UP},
++      {73, KEY_NAME_INDEX_PageUp, DOM_VK_PAGE_UP},
++      {75, KEY_NAME_INDEX_ArrowLeft, DOM_VK_LEFT},
++      {76, KEY_NAME_INDEX_Clear, DOM_VK_CLEAR},
++      {77, KEY_NAME_INDEX_ArrowRight, DOM_VK_RIGHT},
++      {79, KEY_NAME_INDEX_End, DOM_VK_END},
++      {80, KEY_NAME_INDEX_ArrowDown, DOM_VK_DOWN},
++      {81, KEY_NAME_INDEX_PageDown, DOM_VK_PAGE_DOWN},
++      {82, KEY_NAME_INDEX_Insert, DOM_VK_INSERT},
++      {83, KEY_NAME_INDEX_Delete, DOM_VK_DELETE},
++  };
++  for (const auto& key : kPad) {
++    if (key.mCode == aCode) {
++      aKeyCode = key.mKeyCode;
++      return key.mName;
++    }
++  }
++  return KEY_NAME_INDEX_Dead;
++}
++
++}  // namespace
++
++void XevyronKeys::Fill(WidgetKeyboardEvent& aEvent, int aCode,
++                       uint32_t aLetter) {
++  const Key* key = nullptr;
++  for (const Key& candidate : kKeys) {
++    if (candidate.mCode == aCode) {
++      key = &candidate;
++      break;
++    }
++  }
++  if (!key) {
++    aEvent.mKeyNameIndex = KEY_NAME_INDEX_Unidentified;
++    aEvent.mCodeNameIndex = CODE_NAME_INDEX_UNKNOWN;
++    return;
++  }
++  aEvent.mCodeNameIndex = key->mPlace;
++  aEvent.mKeyNameIndex = key->mName;
++  aEvent.mKeyCode = key->mKeyCode;
++  aEvent.mLocation =
++      WidgetKeyboardEvent::ComputeLocationFromCodeValue(key->mPlace);
++  if (key->mName != KEY_NAME_INDEX_USE_STRING) {
++    return;
++  }
++  if (aLetter < 0x20) {
++    // A pad without digits, or a key that waits for the letter it belongs to.
++    aEvent.mKeyNameIndex = Unlocked(aCode, aEvent.mKeyCode);
++    return;
++  }
++  // The number belongs to the letter in the layout of the user, so that Ctrl+Z
++  // is where the Z is. Digits and the pad keep theirs also with Shift.
++  const bool fixed =
++      (aCode >= 2 && aCode <= 11) || (aCode >= 71 && aCode <= 83) ||
++      aCode == 55 || aCode == 57 || aCode == 98;
++  if (!fixed) {
++    if (const uint32_t code = widget::WidgetUtils::ComputeKeyCodeFromChar(aLetter)) {
++      aEvent.mKeyCode = code;
++    }
++  }
++  if (aLetter > 0xFFFF) {
++    aEvent.mKeyValue.Append(char16_t(0xD7C0 + (aLetter >> 10)));
++    aEvent.mKeyValue.Append(char16_t(0xDC00 + (aLetter & 0x3FF)));
++  } else {
++    aEvent.mKeyValue.Append(char16_t(aLetter));
++  }
++}
+--- /dev/null
++++ b/widget/xevyron/Keys.h
+@@ -0,0 +1,22 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_Keys_h
++#define widget_xevyron_Keys_h
++
++#include <stdint.h>
++
++namespace mozilla {
++class WidgetKeyboardEvent;
++}
++
++namespace XevyronKeys {
++
++// What a key is called, where it is and which letter it gives. aCode: KEY_* of
++// <xevyron/abi.h>, aLetter: from the layout of the user, 0 for none.
++void Fill(mozilla::WidgetKeyboardEvent& aEvent, int aCode, uint32_t aLetter);
++
++}  // namespace XevyronKeys
++
++#endif  // widget_xevyron_Keys_h
+--- /dev/null
 +++ b/widget/xevyron/components.conf
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,93 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -4329,8 +4741,7 @@
 +InitFunc = 'nsWidgetXevyronModuleCtor'
 +UnloadFunc = 'nsWidgetXevyronModuleDtor'
 +
-+# As on GTK without a screen there is no service for dragging. The pickers for
-+# files and colors need windows and are missing too.
++# There is no picker for colors yet.
 +Classes = [
 +    {
 +        'cid': '{2d96b3df-c051-11d1-a827-0040959a28c9}',
@@ -4381,6 +4792,22 @@
 +        'headers': ['/widget/nsClipboardHelper.h'],
 +    },
 +    {
++        'cid': '{4c1f3c2e-6a0d-4d0b-9f0a-7b0b6f0e52a1}',
++        'contract_ids': ['@mozilla.org/widget/parent/dragservice;1'],
++        'singleton': True,
++        'type': 'nsDragService',
++        'headers': ['/widget/xevyron/nsDragService.h'],
++        'constructor': 'nsDragService::GetInstance',
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++    {
++        'cid': '{0f9d7a4e-3c1b-4a55-8a7e-5b1c2d90e6f4}',
++        'contract_ids': ['@mozilla.org/parent/filepicker;1'],
++        'type': 'nsFilePicker',
++        'headers': ['/widget/xevyron/nsFilePicker.h'],
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++    {
 +        'name': 'GfxInfo',
 +        'cid': '{d755a760-9f27-11df-0800-200c9a664242}',
 +        'contract_ids': ['@mozilla.org/gfx/info;1'],
@@ -4400,7 +4827,7 @@
 +]
 --- /dev/null
 +++ b/widget/xevyron/moz.build
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,34 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -4408,14 +4835,19 @@
 +with Files("**"):
 +    BUG_COMPONENT = ("Core", "Widget")
 +
-+# The connection to Xevyron OS. It has no windows yet: Firefox always runs as
-+# with --headless, and widget/headless does the work of a window.
++# The connection to Xevyron OS. Without a desktop Firefox runs as with
++# --headless, and widget/headless does the work of a window.
 +
 +UNIFIED_SOURCES += [
 +    "GfxInfo.cpp",
++    "Keys.cpp",
 +    "nsAppShell.cpp",
++    "nsClipboard.cpp",
++    "nsDragService.cpp",
++    "nsFilePicker.cpp",
 +    "nsLookAndFeel.cpp",
 +    "nsWidgetFactory.cpp",
++    "nsWindow.cpp",
 +]
 +
 +XPCOM_MANIFESTS += [
@@ -4432,7 +4864,7 @@
 +]
 --- /dev/null
 +++ b/widget/xevyron/nsAppShell.cpp
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,159 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4443,18 +4875,48 @@
 +#include <fcntl.h>
 +#include <poll.h>
 +#include <unistd.h>
++#include <xevyron/window.h>
 +
 +#include "HeadlessScreenHelper.h"
++#include "gfxPlatform.h"
 +#include "mozilla/BackgroundHangMonitor.h"
++#include "mozilla/Components.h"
 +#include "mozilla/Hal.h"
++#include "mozilla/LookAndFeel.h"
 +#include "mozilla/ProfilerLabels.h"
 +#include "mozilla/ProfilerThreadSleep.h"
 +#include "mozilla/UniquePtr.h"
 +#include "mozilla/widget/ScreenManager.h"
++#include "nsIAppStartup.h"
++#include "nsWindow.h"
 +#include "nsXULAppAPI.h"
 +
 +using namespace mozilla;
 +using namespace mozilla::widget;
++
++namespace {
++
++// One screen, as the desktop describes it.
++class DesktopScreen final : public ScreenManager::Helper {
++ public:
++  DesktopScreen() { Refresh(); }
++
++  static void Refresh() {
++    struct xw_screen s;
++    if (!xw_screen(&s)) {
++      return;
++    }
++    AutoTArray<RefPtr<Screen>, 1> list;
++    list.AppendElement(MakeRefPtr<Screen>(
++        LayoutDeviceIntRect(0, 0, s.w, s.h),
++        LayoutDeviceIntRect(s.work_x, s.work_y, s.work_w, s.work_h), 24, 24, 0,
++        DesktopToLayoutDeviceScale(), CSSToLayoutDeviceScale(), 96.0f,
++        Screen::IsPseudoDisplay::No, Screen::IsHDR::No, 80.0f, 1000.0f));
++    ScreenManager::Refresh(std::move(list));
++  }
++};
++
++}  // namespace
 +
 +nsAppShell::~nsAppShell() {
 +  if (mWakeRead >= 0) {
@@ -4467,7 +4929,15 @@
 +  hal::Init();
 +
 +  if (XRE_IsParentProcess()) {
-+    ScreenManager::GetSingleton().SetHelper(MakeUnique<HeadlessScreenHelper>());
++    if (!gfxPlatform::IsHeadless()) {
++      mDesktop = xw_connect();
++    }
++    if (mDesktop >= 0) {
++      ScreenManager::GetSingleton().SetHelper(MakeUnique<DesktopScreen>());
++    } else {
++      ScreenManager::GetSingleton().SetHelper(
++          MakeUnique<HeadlessScreenHelper>());
++    }
 +  }
 +
 +  int ends[2];
@@ -4489,12 +4959,42 @@
 +  } while (n < 0 && errno == EINTR);
 +}
 +
++bool nsAppShell::ProcessDesktopEvent() {
++  xw_event event;
++  if (!xw_next(&event)) {
++    return false;
++  }
++  switch (event.type) {
++    case XW_THEME:
++      LookAndFeel::NotifyChangedAllWindows(ThemeChangeKind::StyleAndLayout);
++      break;
++    case XW_SCREEN:
++      DesktopScreen::Refresh();
++      break;
++    case XW_LOST: {
++      // The user has logged out, or the desktop has crashed.
++      mDesktop = -1;
++      nsCOMPtr<nsIAppStartup> startup = components::AppStartup::Service();
++      if (startup) {
++        bool allowed = true;
++        startup->Quit(nsIAppStartup::eForceQuit, 0, &allowed);
++      }
++      break;
++    }
++    default:
++      nsWindow::HandleEvent(event);
++      break;
++  }
++  return true;
++}
++
 +bool nsAppShell::ProcessNextNativeEvent(bool aMayWait) {
 +  if (mSuspendNativeCount) {
 +    return false;
 +  }
 +
-+  struct pollfd wake = {mWakeRead, POLLIN, 0};
++  struct pollfd ends[] = {{mWakeRead, POLLIN, 0}, {mDesktop, POLLIN, 0}};
++  const nfds_t count = mDesktop >= 0 ? 2 : 1;
 +  int ready;
 +  if (aMayWait) {
 +    BackgroundHangMonitor().NotifyWait();
@@ -4502,15 +5002,18 @@
 +      AUTO_PROFILER_LABEL("nsAppShell::ProcessNextNativeEvent", IDLE);
 +      AUTO_PROFILER_THREAD_SLEEP;
 +      do {
-+        ready = poll(&wake, 1, -1);
++        ready = poll(ends, count, -1);
 +      } while (ready < 0 && errno == EINTR);
 +    }
 +    BackgroundHangMonitor().NotifyActivity();
 +  } else {
-+    ready = poll(&wake, 1, 0);
++    ready = poll(ends, count, 0);
 +  }
 +  if (ready <= 0) {
 +    return false;
++  }
++  if (count == 2 && ends[1].revents && ProcessDesktopEvent()) {
++    return true;
 +  }
 +
 +  // One byte for one callback, for the callback can come back in here.
@@ -4523,7 +5026,7 @@
 +}
 --- /dev/null
 +++ b/widget/xevyron/nsAppShell.h
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,32 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4534,7 +5037,8 @@
 +#include "nsBaseAppShell.h"
 +
 +// The loop of the main thread. It sleeps in poll() on a pipe, and other threads
-+// wake it by writing a byte. The window system will be a second descriptor.
++// wake it by writing a byte. The desktop, if there is one, is a second
++// descriptor.
 +class nsAppShell final : public nsBaseAppShell {
 + public:
 +  nsAppShell() = default;
@@ -4547,11 +5051,795 @@
 + private:
 +  virtual ~nsAppShell();
 +
++  bool ProcessDesktopEvent();
++
++  int mDesktop = -1;
 +  int mWakeRead = -1;
 +  int mWakeWrite = -1;
 +};
 +
 +#endif  // widget_xevyron_nsAppShell_h
+--- /dev/null
++++ b/widget/xevyron/nsClipboard.cpp
+@@ -0,0 +1,114 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsClipboard.h"
++
++#include <stdlib.h>
++#include <xevyron/window.h>
++
++#include "nsCOMPtr.h"
++#include "nsComponentManagerUtils.h"
++#include "nsISupportsPrimitives.h"
++#include "nsITransferable.h"
++
++using namespace mozilla;
++
++NS_IMPL_ISUPPORTS_INHERITED0(nsClipboard, nsBaseClipboard)
++
++nsClipboard::nsClipboard()
++    : nsBaseClipboard(dom::ClipboardCapabilities(
++          false /* supportsSelectionClipboard */,
++          false /* supportsFindClipboard */,
++          false /* supportsSelectionCache */)) {}
++
++bool nsClipboard::HasHTML() const {
++  return !mHTML.IsEmpty() && mNumber == xw_clip_number();
++}
++
++static bool ReadText(nsString& aText) {
++  char* text = xw_clip_get();
++  if (!text) {
++    return false;
++  }
++  CopyUTF8toUTF16(MakeStringSpan(text), aText);
++  free(text);
++  return !aText.IsEmpty();
++}
++
++NS_IMETHODIMP
++nsClipboard::SetNativeClipboardData(nsITransferable* aTransferable,
++                                    ClipboardType aWhichClipboard) {
++  nsTArray<nsCString> flavors;
++  nsresult rv = aTransferable->FlavorsTransferableCanExport(flavors);
++  NS_ENSURE_SUCCESS(rv, rv);
++
++  nsAutoString text;
++  mHTML.Truncate();
++  for (const auto& flavor : flavors) {
++    const bool isText = flavor.EqualsLiteral(kTextMime);
++    if (!isText && !flavor.EqualsLiteral(kHTMLMime)) {
++      continue;
++    }
++    nsCOMPtr<nsISupports> data;
++    if (NS_FAILED(aTransferable->GetTransferData(flavor.get(),
++                                                 getter_AddRefs(data)))) {
++      continue;
++    }
++    if (nsCOMPtr<nsISupportsString> string = do_QueryInterface(data)) {
++      string->GetData(isText ? text : mHTML);
++    }
++  }
++  const NS_ConvertUTF16toUTF8 utf8(text);
++  xw_clip_set(utf8.get(), utf8.Length());
++  mNumber = xw_clip_number();
++  return NS_OK;
++}
++
++Result<nsCOMPtr<nsISupports>, nsresult> nsClipboard::GetNativeClipboardData(
++    const nsACString& aFlavor, ClipboardType aWhichClipboard,
++    uint64_t aThreshold) {
++  nsAutoString value;
++  if (aFlavor.EqualsLiteral(kTextMime)) {
++    if (!ReadText(value)) {
++      return nsCOMPtr<nsISupports>{};
++    }
++    if (aThreshold && value.Length() > aThreshold) {
++      return Err(NS_ERROR_CLIPBOARD_TOO_BIG);
++    }
++  } else if (aFlavor.EqualsLiteral(kHTMLMime) && HasHTML()) {
++    value = mHTML;
++  } else {
++    return nsCOMPtr<nsISupports>{};
++  }
++  nsCOMPtr<nsISupportsString> wrapper =
++      do_CreateInstance(NS_SUPPORTS_STRING_CONTRACTID);
++  if (!wrapper || NS_FAILED(wrapper->SetData(value))) {
++    return nsCOMPtr<nsISupports>{};
++  }
++  return nsCOMPtr<nsISupports>(std::move(wrapper));
++}
++
++nsresult nsClipboard::EmptyNativeClipboardData(ClipboardType aWhichClipboard) {
++  mHTML.Truncate();
++  xw_clip_set("", 0);
++  return NS_OK;
++}
++
++Result<int32_t, nsresult> nsClipboard::GetNativeClipboardSequenceNumber(
++    ClipboardType aWhichClipboard) {
++  return static_cast<int32_t>(xw_clip_number());
++}
++
++Result<bool, nsresult> nsClipboard::HasNativeClipboardDataMatchingFlavors(
++    const nsTArray<nsCString>& aFlavorList, ClipboardType aWhichClipboard) {
++  for (const auto& flavor : aFlavorList) {
++    nsAutoString text;
++    if (flavor.EqualsLiteral(kTextMime) ? ReadText(text)
++                                        : flavor.EqualsLiteral(kHTMLMime) &&
++                                              HasHTML()) {
++      return true;
++    }
++  }
++  return false;
++}
+--- /dev/null
++++ b/widget/xevyron/nsClipboard.h
+@@ -0,0 +1,41 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsClipboard_h
++#define widget_xevyron_nsClipboard_h
++
++#include "nsBaseClipboard.h"
++#include "nsString.h"
++
++// The clipboard of the system holds text. What Firefox copies as HTML is kept
++// here besides, until somebody else copies something.
++class nsClipboard final : public nsBaseClipboard {
++ public:
++  nsClipboard();
++
++  NS_DECL_ISUPPORTS_INHERITED
++  mozilla::Result<int32_t, nsresult> GetNativeClipboardSequenceNumber(
++      ClipboardType aWhichClipboard) override;
++
++ protected:
++  ~nsClipboard() = default;
++
++  NS_IMETHOD SetNativeClipboardData(nsITransferable* aTransferable,
++                                    ClipboardType aWhichClipboard) override;
++  mozilla::Result<nsCOMPtr<nsISupports>, nsresult> GetNativeClipboardData(
++      const nsACString& aFlavor, ClipboardType aWhichClipboard,
++      uint64_t aThreshold) override;
++  nsresult EmptyNativeClipboardData(ClipboardType aWhichClipboard) override;
++  mozilla::Result<bool, nsresult> HasNativeClipboardDataMatchingFlavors(
++      const nsTArray<nsCString>& aFlavorList,
++      ClipboardType aWhichClipboard) override;
++
++ private:
++  bool HasHTML() const;
++
++  nsString mHTML;
++  uint32_t mNumber = 0;  // of the system's clipboard when mHTML was copied
++};
++
++#endif  // widget_xevyron_nsClipboard_h
+--- /dev/null
++++ b/widget/xevyron/nsDragService.cpp
+@@ -0,0 +1,278 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsDragService.h"
++
++#include <algorithm>
++
++#include "gfxPlatform.h"
++#include "mozilla/ClearOnShutdown.h"
++#include "mozilla/MouseEvents.h"
++#include "mozilla/StaticPtr.h"
++#include "mozilla/dom/DataTransfer.h"
++#include "mozilla/gfx/2D.h"
++#include "nsArrayUtils.h"
++#include "nsIArray.h"
++#include "nsITransferable.h"
++#include "nsPresContext.h"
++#include "nsWindow.h"
++
++using namespace mozilla;
++using namespace mozilla::gfx;
++
++static StaticRefPtr<nsDragService> sService;
++static StaticRefPtr<nsDragSession> sActive;
++
++already_AddRefed<nsDragService> nsDragService::GetInstance() {
++  if (gfxPlatform::IsHeadless()) {
++    return nullptr;
++  }
++  if (!sService) {
++    sService = new nsDragService();
++    ClearOnShutdown(&sService);
++    ClearOnShutdown(&sActive);
++  }
++  RefPtr<nsDragService> service = sService.get();
++  return service.forget();
++}
++
++already_AddRefed<nsIDragSession> nsDragService::CreateDragSession() {
++  RefPtr<nsIDragSession> session = new nsDragSession();
++  return session.forget();
++}
++
++nsDragSession* nsDragSession::Active() { return sActive; }
++
++nsDragSession::~nsDragSession() { HidePicture(); }
++
++nsresult nsDragSession::InvokeDragSessionImpl(
++    nsIWidget* aWidget, nsIArray* aTransferableArray,
++    const Maybe<CSSIntRegion>& aRegion, uint32_t aActionType) {
++  if (sActive || !aWidget) {
++    return NS_ERROR_FAILURE;
++  }
++  // From a page the wish comes a moment later, and the button may be up again.
++  if (!nsWindow::IsLeftButtonDown()) {
++    mUserCancelled = true;
++    return EndDragSession(true, 0);
++  }
++  mSource = static_cast<nsWindow*>(aWidget)->Top();
++  if (!mSource) {
++    return NS_ERROR_FAILURE;
++  }
++  uint32_t count = 0;
++  aTransferableArray->GetLength(&count);
++  for (uint32_t i = 0; i < count; i++) {
++    if (nsCOMPtr<nsITransferable> item =
++            do_QueryElementAt(aTransferableArray, i)) {
++      mItems.AppendObject(item);
++    }
++  }
++  mAllowed = aActionType;
++  mLast = nsWindow::LastPointer();
++  sActive = this;
++  ShowPicture(aRegion);
++  OpenDragPopup();
++  return NS_OK;
++}
++
++/* ---- the picture at the pointer ---- */
++
++void nsDragSession::ShowPicture(const Maybe<CSSIntRegion>& aRegion) {
++  LayoutDeviceIntRect place;
++  RefPtr<SourceSurface> surface;
++  nsPresContext* context = nullptr;  // it belongs to the page
++  DrawDrag(mSourceNode, aRegion, mScreenPosition, &place, &surface,
++           &context);
++  if (!surface || !context) {
++    return;
++  }
++  const IntSize size = surface->GetSize();
++  if (size.IsEmpty() || size.width > 2000 || size.height > 2000) {
++    return;
++  }
++  mGrab = LayoutDeviceIntPoint::Round(CSSPoint(mScreenPosition) *
++                                      context->CSSToDevPixelScale()) -
++          place.TopLeft();
++  const auto at = mLast - mGrab - mSource->GetBounds().TopLeft();
++  mPopup = xw_popup(mSource->Id(), at.x, at.y, size.width, size.height);
++  if (!mPopup || !xw_surface(&mSurface, mPopup, size.width, size.height)) {
++    HidePicture();
++    return;
++  }
++  RefPtr<DrawTarget> target = Factory::CreateDrawTargetForData(
++      BackendType::SKIA, reinterpret_cast<uint8_t*>(mSurface.px), size,
++      size.width * 4, SurfaceFormat::B8G8R8A8);
++  if (!target) {
++    HidePicture();
++    return;
++  }
++  // Less than half opaque: then the desktop lets the pointer through.
++  const Rect all(0, 0, size.width, size.height);
++  target->DrawSurface(surface, all, all, DrawSurfaceOptions(),
++                      DrawOptions(0.49f, CompositionOp::OP_SOURCE));
++  target->Flush();
++  xw_present(mPopup, 0, 0, size.width, size.height);
++}
++
++void nsDragSession::HidePicture() {
++  if (mPopup) {
++    xw_destroy(mPopup);
++    mPopup = 0;
++  }
++  xw_surface_free(&mSurface);
++}
++
++/* ---- events ---- */
++
++void nsDragSession::ChooseAction(int aMods) {
++  uint32_t wish = nsIDragService::DRAGDROP_ACTION_NONE;
++  if (aMods & XW_CTRL && aMods & XW_SHIFT) {
++    wish = nsIDragService::DRAGDROP_ACTION_LINK;
++  } else if (aMods & XW_CTRL) {
++    wish = nsIDragService::DRAGDROP_ACTION_COPY;
++  } else if (aMods & XW_SHIFT) {
++    wish = nsIDragService::DRAGDROP_ACTION_MOVE;
++  }
++  if (!(wish & mAllowed)) {
++    wish = nsIDragService::DRAGDROP_ACTION_NONE;
++    for (uint32_t action : {nsIDragService::DRAGDROP_ACTION_MOVE,
++                            nsIDragService::DRAGDROP_ACTION_COPY,
++                            nsIDragService::DRAGDROP_ACTION_LINK}) {
++      if (mAllowed & action) {
++        wish = action;
++        break;
++      }
++    }
++  }
++  SetDragAction(wish);
++}
++
++void nsDragSession::Send(nsWindow* aWindow, EventMessage aMessage,
++                         const LayoutDeviceIntPoint& aScreen, int aMods) {
++  WidgetDragEvent event(true, aMessage, aWindow);
++  event.mRefPoint = aScreen - aWindow->WidgetToScreenOffset();
++  event.mModifiers = nsWindow::ModifiersFrom(aMods);
++  event.mButtons = aMessage == eDrop ? 0 : MouseButtonsFlag::ePrimaryFlag;
++  event.AssignEventTime(WidgetEventTime());
++  RefPtr<nsWindow> window = aWindow;
++  window->DispatchInputEvent(&event);
++}
++
++void nsDragSession::OnMouse(nsWindow* aWindow, const xw_event& aEvent) {
++  RefPtr<nsDragSession> self = this;
++  if (aEvent.kind != XW_MOVE && aEvent.kind != XW_UP) {
++    return;
++  }
++  mLast = aWindow->GetBounds().TopLeft() +
++          LayoutDeviceIntPoint(aEvent.x, aEvent.y);
++  const Modifiers modifiers = nsWindow::ModifiersFrom(aEvent.mods);
++
++  if (aEvent.kind == XW_UP) {
++    if (!(aEvent.buttons & 1)) {
++      return;
++    }
++    bool canDrop = false;
++    if (RefPtr<nsWindow> target = mTarget.forget()) {
++      GetCanDrop(&canDrop);
++      Send(target, canDrop ? eDrop : eDragExit, mLast, aEvent.mods);
++    }
++    Finish(canDrop, false, aEvent.mods);
++    return;
++  }
++
++  if (mPopup) {
++    const auto at = mLast - mGrab - mSource->GetBounds().TopLeft();
++    xw_place(mPopup, at.x, at.y);
++  }
++  DragMoved(mLast.x, mLast.y);
++  FireDragEventAtSource(eDrag, modifiers);
++  if (sActive != this) {
++    return;  // a script has ended it
++  }
++  RefPtr<nsWindow> target = nsWindow::At(mLast);
++  if (target != mTarget) {
++    if (RefPtr<nsWindow> before = mTarget.forget()) {
++      Send(before, eDragExit, mLast, aEvent.mods);
++    }
++    mTarget = target;
++    if (target) {
++      ChooseAction(aEvent.mods);
++      Send(target, eDragEnter, mLast, aEvent.mods);
++    }
++  }
++  if (target && sActive == this) {
++    ChooseAction(aEvent.mods);
++    SetCanDrop(false);
++    Send(target, eDragOver, mLast, aEvent.mods);
++  }
++}
++
++void nsDragSession::Cancel() {
++  RefPtr<nsDragSession> self = this;
++  if (RefPtr<nsWindow> target = mTarget.forget()) {
++    Send(target, eDragExit, mLast, 0);
++  }
++  Finish(false, true, 0);
++}
++
++void nsDragSession::Finish(bool aDropped, bool aCancelled, int aMods) {
++  if (sActive == this) {
++    sActive = nullptr;
++  }
++  HidePicture();
++  nsWindow::ReleaseLeftButton();
++  mUserCancelled = aCancelled;
++  // The source hears what has become of it.
++  if (mDataTransfer && !aDropped) {
++    mDataTransfer->SetDropEffectInt(nsIDragService::DRAGDROP_ACTION_NONE);
++  }
++  // Where it ended is told inside the window it came from.
++  SetDragEndPoint(mLast - mSource->WidgetToScreenOffset());
++  EndDragSession(true, nsWindow::ModifiersFrom(aMods));
++  mItems.Clear();
++  mSource = nullptr;
++}
++
++/* ---- what is dragged ---- */
++
++NS_IMETHODIMP
++nsDragSession::GetNumDropItems(uint32_t* aNumItems) {
++  *aNumItems = mItems.Count();
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsDragSession::GetData(nsITransferable* aTransferable, uint32_t aItemIndex) {
++  NS_ENSURE_ARG(aTransferable);
++  if (aItemIndex >= uint32_t(mItems.Count())) {
++    return NS_ERROR_FAILURE;
++  }
++  nsTArray<nsCString> flavors;
++  nsresult rv = aTransferable->FlavorsTransferableCanImport(flavors);
++  NS_ENSURE_SUCCESS(rv, rv);
++  for (const auto& flavor : flavors) {
++    nsCOMPtr<nsISupports> data;
++    if (NS_SUCCEEDED(mItems[aItemIndex]->GetTransferData(
++            flavor.get(), getter_AddRefs(data))) &&
++        data) {
++      return aTransferable->SetTransferData(flavor.get(), data);
++    }
++  }
++  return NS_ERROR_FAILURE;
++}
++
++NS_IMETHODIMP
++nsDragSession::IsDataFlavorSupported(const char* aDataFlavor, bool* aResult) {
++  *aResult = false;
++  for (nsITransferable* item : mItems) {
++    nsTArray<nsCString> flavors;
++    item->FlavorsTransferableCanExport(flavors);
++    if (flavors.Contains(nsDependentCString(aDataFlavor))) {
++      *aResult = true;
++      break;
++    }
++  }
++  return NS_OK;
++}
+--- /dev/null
++++ b/widget/xevyron/nsDragService.h
+@@ -0,0 +1,70 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsDragService_h
++#define widget_xevyron_nsDragService_h
++
++#include <xevyron/window.h>
++
++#include "nsBaseDragService.h"
++#include "nsCOMArray.h"
++
++class nsITransferable;
++class nsWindow;
++
++// Dragging within Firefox: the system has nothing of the kind between programs.
++// From the start until the button is let go, all events of the mouse come here
++// instead of going to a window.
++class nsDragSession final : public nsBaseDragSession {
++ public:
++  nsDragSession() = default;
++
++  // The drag that is going on, or nullptr.
++  static nsDragSession* Active();
++
++  MOZ_CAN_RUN_SCRIPT void OnMouse(nsWindow* aWindow, const xw_event& aEvent);
++  MOZ_CAN_RUN_SCRIPT void Cancel();
++
++  NS_IMETHOD GetNumDropItems(uint32_t* aNumItems) override;
++  NS_IMETHOD GetData(nsITransferable* aTransferable,
++                     uint32_t aItemIndex) override;
++  NS_IMETHOD IsDataFlavorSupported(const char* aDataFlavor,
++                                   bool* aResult) override;
++
++ protected:
++  ~nsDragSession();
++
++  MOZ_CAN_RUN_SCRIPT nsresult InvokeDragSessionImpl(
++      nsIWidget* aWidget, nsIArray* aTransferableArray,
++      const mozilla::Maybe<mozilla::CSSIntRegion>& aRegion,
++      uint32_t aActionType) override;
++
++ private:
++  void ShowPicture(const mozilla::Maybe<mozilla::CSSIntRegion>& aRegion);
++  void HidePicture();
++  void ChooseAction(int aMods);
++  void Send(nsWindow* aWindow, mozilla::EventMessage aMessage,
++            const mozilla::LayoutDeviceIntPoint& aScreen, int aMods);
++  MOZ_CAN_RUN_SCRIPT void Finish(bool aDropped, bool aCancelled, int aMods);
++
++  nsCOMArray<nsITransferable> mItems;
++  RefPtr<nsWindow> mSource;  // the top window
++  RefPtr<nsWindow> mTarget;  // where the pointer is, or nullptr
++  uint32_t mAllowed = 0;
++
++  int mPopup = 0;  // the translucent picture at the pointer
++  struct xw_surface mSurface = {};
++  mozilla::LayoutDeviceIntPoint mGrab;  // the pointer inside of it
++  mozilla::LayoutDeviceIntPoint mLast;  // the pointer on the screen
++};
++
++class nsDragService final : public nsBaseDragService {
++ public:
++  static already_AddRefed<nsDragService> GetInstance();
++
++ protected:
++  already_AddRefed<nsIDragSession> CreateDragSession() override;
++};
++
++#endif  // widget_xevyron_nsDragService_h
+--- /dev/null
++++ b/widget/xevyron/nsFilePicker.cpp
+@@ -0,0 +1,211 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsFilePicker.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "nsArrayEnumerator.h"
++#include "nsIFile.h"
++#include "nsIURI.h"
++#include "nsNetUtil.h"
++#include "nsThreadUtils.h"
++
++extern char** environ;
++
++static const char kProgram[] = "/apps/choose";
++
++NS_IMPL_ISUPPORTS(nsFilePicker, nsIFilePicker)
++
++void nsFilePicker::InitNative(nsIWidget* aParent, const nsAString& aTitle) {
++  mTitle = aTitle;
++}
++
++NS_IMETHODIMP
++nsFilePicker::Open(nsIFilePickerShownCallback* aCallback) {
++  if (mIsOpen) {
++    return NS_ERROR_NOT_AVAILABLE;
++  }
++  if (MaybeBlockFilePicker(aCallback)) {
++    return NS_OK;
++  }
++
++  // Where to begin, with a slash at the end, and the name to suggest.
++  nsAutoCString path;
++  if (mDisplayDirectory) {
++    mDisplayDirectory->GetNativePath(path);
++    if (!path.IsEmpty() && path.Last() != '/') {
++      path.Append('/');
++    }
++  }
++  const char* kind = "open";
++  if (mMode == modeSave) {
++    kind = "save";
++    if (path.IsEmpty()) {
++      path.AssignLiteral("/home/Downloads/");
++    }
++    path.Append(NS_ConvertUTF16toUTF8(mDefault));
++  } else if (mMode == modeGetFolder) {
++    kind = "folder";
++  }
++  const NS_ConvertUTF16toUTF8 title(mTitle);
++
++  int ends[2];
++  if (pipe2(ends, O_CLOEXEC)) {
++    return NS_ERROR_FAILURE;
++  }
++  posix_spawn_file_actions_t actions;
++  posix_spawn_file_actions_init(&actions);
++  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
++  char* const args[] = {
++      const_cast<char*>(kProgram), const_cast<char*>(kind),
++      const_cast<char*>(path.get()), const_cast<char*>(title.get()), nullptr};
++  pid_t pid = 0;
++  const int failed =
++      posix_spawn(&pid, kProgram, &actions, nullptr, args, environ);
++  posix_spawn_file_actions_destroy(&actions);
++  close(ends[1]);
++  if (failed) {
++    close(ends[0]);
++    return NS_ERROR_FAILURE;
++  }
++
++  mCallback = aCallback;
++  mFile = nullptr;
++  mIsOpen = true;
++  RecordLastShownTime();
++
++  // The answer can take as long as the user likes.
++  RefPtr<nsFilePicker> self = this;
++  auto wait = [self = std::move(self), pid, end = ends[0]]() mutable {
++    nsAutoCString answer;
++    char part[512];
++    for (;;) {
++      const ssize_t n = read(end, part, sizeof part);
++      if (n > 0) {
++        answer.Append(part, n);
++      } else if (n == 0 || errno != EINTR) {
++        break;
++      }
++    }
++    close(end);
++    int status = 1;
++    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
++    }
++    if (status || answer.IsEmpty() || answer.Last() != '\n') {
++      answer.Truncate();
++    } else {
++      answer.Truncate(answer.Length() - 1);
++    }
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "nsFilePicker::Answered",
++        [self = std::move(self), answer = nsCString(answer)] {
++          self->Answered(answer);
++        }));
++  };
++  nsresult rv = NS_DispatchBackgroundTask(
++      NS_NewRunnableFunction("nsFilePicker::Wait", std::move(wait)),
++      NS_DISPATCH_EVENT_MAY_BLOCK);
++  if (NS_FAILED(rv)) {
++    mIsOpen = false;
++    mCallback = nullptr;
++  }
++  return rv;
++}
++
++void nsFilePicker::Answered(const nsCString& aPath) {
++  mIsOpen = false;
++  nsCOMPtr<nsIFilePickerShownCallback> callback = std::move(mCallback);
++  ResultCode result = returnCancel;
++  // A page must not get a file from a click that was meant for the page.
++  if (!aPath.IsEmpty() && !IsPickerInputProtected() &&
++      NS_SUCCEEDED(NS_NewNativeLocalFile(aPath, getter_AddRefs(mFile)))) {
++    result = returnOK;
++    bool exists = false;
++    if (mMode == modeSave && NS_SUCCEEDED(mFile->Exists(&exists)) && exists) {
++      result = returnReplace;  // the program has asked about that
++    }
++    nsCOMPtr<nsIFile> folder;
++    if (mMode == modeGetFolder) {
++      folder = mFile;
++    } else {
++      mFile->GetParent(getter_AddRefs(folder));
++    }
++    mDisplayDirectory = folder;
++  }
++  if (callback) {
++    callback->Done(result);
++  }
++}
++
++NS_IMETHODIMP
++nsFilePicker::AppendFilter(const nsAString& aTitle, const nsAString& aFilter) {
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::SetDefaultString(const nsAString& aString) {
++  mDefault = aString;
++  mDefault.ReplaceChar(u'/', u'_');
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::GetDefaultString(nsAString& aString) {
++  return NS_ERROR_FAILURE;  // as the interface demands
++}
++
++NS_IMETHODIMP
++nsFilePicker::SetDefaultExtension(const nsAString& aExtension) {
++  mDefaultExtension = aExtension;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::GetDefaultExtension(nsAString& aExtension) {
++  aExtension = mDefaultExtension;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::GetFilterIndex(int32_t* aFilterIndex) {
++  *aFilterIndex = mFilterIndex;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::SetFilterIndex(int32_t aFilterIndex) {
++  mFilterIndex = aFilterIndex;
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::GetFile(nsIFile** aFile) {
++  NS_ENSURE_ARG_POINTER(aFile);
++  *aFile = do_AddRef(mFile).take();
++  return NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::GetFileURL(nsIURI** aFileURL) {
++  *aFileURL = nullptr;
++  return mFile ? NS_NewFileURI(aFileURL, mFile) : NS_OK;
++}
++
++NS_IMETHODIMP
++nsFilePicker::GetFiles(nsISimpleEnumerator** aFiles) {
++  NS_ENSURE_ARG_POINTER(aFiles);
++  if (mMode != modeOpenMultiple) {
++    return NS_ERROR_FAILURE;
++  }
++  nsCOMArray<nsIFile> files;
++  if (mFile) {
++    files.AppendObject(mFile);
++  }
++  return NS_NewArrayEnumerator(aFiles, files, NS_GET_IID(nsIFile));
++}
+--- /dev/null
++++ b/widget/xevyron/nsFilePicker.h
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsFilePicker_h
++#define widget_xevyron_nsFilePicker_h
++
++#include "nsBaseFilePicker.h"
++#include "nsCOMArray.h"
++#include "nsString.h"
++
++// Asks for a file with /apps/choose, a program of the system. It shows every
++// file: filters are not known to it. One file at a time can be chosen.
++class nsFilePicker final : public nsBaseFilePicker {
++ public:
++  nsFilePicker() = default;
++
++  NS_DECL_ISUPPORTS
++
++  NS_IMETHOD Open(nsIFilePickerShownCallback* aCallback) override;
++  NS_IMETHOD AppendFilter(const nsAString& aTitle,
++                          const nsAString& aFilter) override;
++  NS_IMETHOD SetDefaultString(const nsAString& aString) override;
++  NS_IMETHOD GetDefaultString(nsAString& aString) override;
++  NS_IMETHOD SetDefaultExtension(const nsAString& aExtension) override;
++  NS_IMETHOD GetDefaultExtension(nsAString& aExtension) override;
++  NS_IMETHOD GetFilterIndex(int32_t* aFilterIndex) override;
++  NS_IMETHOD SetFilterIndex(int32_t aFilterIndex) override;
++  NS_IMETHOD GetFile(nsIFile** aFile) override;
++  NS_IMETHOD GetFileURL(nsIURI** aFileURL) override;
++  NS_IMETHOD GetFiles(nsISimpleEnumerator** aFiles) override;
++
++ protected:
++  ~nsFilePicker() = default;
++  void InitNative(nsIWidget* aParent, const nsAString& aTitle) override;
++
++ private:
++  void Answered(const nsCString& aPath);
++
++  nsCOMPtr<nsIFilePickerShownCallback> mCallback;
++  nsCOMPtr<nsIFile> mFile;
++  nsString mTitle;
++  nsString mDefault;
++  nsString mDefaultExtension;
++  int32_t mFilterIndex = 0;
++  bool mIsOpen = false;
++};
++
++#endif  // widget_xevyron_nsFilePicker_h
 --- /dev/null
 +++ b/widget/xevyron/nsLookAndFeel.cpp
 @@ -0,0 +1,199 @@
@@ -4829,7 +6117,7 @@
 +#endif  // widget_xevyron_nsUserIdleServiceXevyron_h
 --- /dev/null
 +++ b/widget/xevyron/nsWidgetFactory.cpp
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,55 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -4840,16 +6128,24 @@
 +#include "MediaKeysEventSourceFactory.h"
 +#include "mozilla/Components.h"
 +#include "mozilla/WidgetUtils.h"
++#include "gfxPlatform.h"
 +#include "nsAppShell.h"
 +#include "nsAppShellSingleton.h"
++#include "nsClipboard.h"
 +#include "nsIWidget.h"
 +#include "nsLookAndFeel.h"
++#include "nsWindow.h"
 +
 +using namespace mozilla;
 +using namespace mozilla::widget;
 +
 +NS_IMPL_COMPONENT_FACTORY(nsIClipboard) {
-+  nsCOMPtr<nsIClipboard> inst = new HeadlessClipboard();
++  nsCOMPtr<nsIClipboard> inst;
++  if (gfxPlatform::IsHeadless()) {
++    inst = new HeadlessClipboard();
++  } else {
++    inst = new nsClipboard();
++  }
 +  return inst.forget().downcast<nsISupports>();
 +}
 +
@@ -4861,16 +6157,14 @@
 +  nsAppShellShutdown();
 +}
 +
-+// Real windows are not written yet. XRE_mainInit switches to headless mode, so
-+// nobody asks for them; whoever does gets a clean failure and no wrong window.
 +already_AddRefed<nsIWidget> nsIWidget::CreateTopLevelWindow() {
-+  NS_WARNING("There are no windows on Xevyron OS yet");
-+  return nullptr;
++  nsCOMPtr<nsIWidget> window = new nsWindow();
++  return window.forget();
 +}
 +
 +already_AddRefed<nsIWidget> nsIWidget::CreateChildWindow() {
-+  NS_WARNING("There are no windows on Xevyron OS yet");
-+  return nullptr;
++  nsCOMPtr<nsIWidget> window = new nsWindow();
++  return window.forget();
 +}
 +
 +namespace mozilla::widget {
@@ -4900,6 +6194,1081 @@
 +void nsWidgetXevyronModuleDtor();
 +
 +#endif  // widget_xevyron_nsWidgetFactory_h
+--- /dev/null
++++ b/widget/xevyron/nsWindow.cpp
+@@ -0,0 +1,930 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsWindow.h"
++
++#include <string.h>
++
++#include <algorithm>
++
++#include "Keys.h"
++#include "mozilla/MiscEvents.h"
++#include "mozilla/MouseEvents.h"
++#include "mozilla/TextEventDispatcher.h"
++#include "mozilla/TextEventDispatcherListener.h"
++#include "mozilla/TextEvents.h"
++#include "mozilla/WidgetUtils.h"
++#include "mozilla/dom/WheelEventBinding.h"
++#include "mozilla/gfx/2D.h"
++#include "mozilla/widget/WidgetMessageUtils.h"
++#include "nsIRollupListener.h"
++#include "nsDragService.h"
++#include "nsIWidgetListener.h"
++#include "nsTArray.h"
++
++using namespace mozilla;
++using namespace mozilla::gfx;
++using namespace mozilla::widget;
++
++static nsTArray<nsWindow*>& Windows() {
++  static nsTArray<nsWindow*> sWindows;
++  return sWindows;
++}
++
++// The buttons that are held, for all windows. The desktop uses the same bits
++// as MouseEvent.buttons: 1 left, 2 right, 4 middle.
++static int sButtons = 0;
++
++// The pointer on the screen.
++static LayoutDeviceIntPoint sPointer;
++
++namespace {
++
++// Letters arrive finished, there is no input method. Mozilla wants somebody to
++// talk to nevertheless.
++class TextListener final : public TextEventDispatcherListener {
++ public:
++  NS_DECL_ISUPPORTS
++
++  NS_IMETHOD NotifyIME(TextEventDispatcher* aDispatcher,
++                       const IMENotification& aNotification) override {
++    return NS_ERROR_NOT_IMPLEMENTED;
++  }
++  NS_IMETHOD_(IMENotificationRequests) GetIMENotificationRequests() override {
++    return IMENotificationRequests();
++  }
++  NS_IMETHOD_(void)
++  OnRemovedFrom(TextEventDispatcher* aDispatcher) override {}
++  NS_IMETHOD_(void)
++  WillDispatchKeyboardEvent(TextEventDispatcher* aDispatcher,
++                            WidgetKeyboardEvent& aEvent,
++                            uint32_t aIndexOfKeypress, void* aData) override {}
++
++ private:
++  ~TextListener() = default;
++};
++
++NS_IMPL_ISUPPORTS(TextListener, TextEventDispatcherListener,
++                  nsISupportsWeakReference)
++
++}  // namespace
++
++nsWindow::nsWindow() { Windows().AppendElement(this); }
++
++nsWindow::~nsWindow() {
++  Destroy();
++  Windows().RemoveElement(this);
++}
++
++nsWindow* nsWindow::Find(int aId) {
++  for (nsWindow* window : Windows()) {
++    MutexAutoLock lock(window->mLock);
++    if (window->mId == aId) {
++      return window;
++    }
++  }
++  return nullptr;
++}
++
++nsWindow* nsWindow::Top() {
++  nsIWidget* top = GetTopLevelWidget();
++  return top && !top->IsHeadlessWidget() ? static_cast<nsWindow*>(top)
++                                         : nullptr;
++}
++
++int nsWindow::Id() {
++  MutexAutoLock lock(mLock);
++  return mId;
++}
++
++// The latest window is the last in the list: OnFocus() sees to that. Popups are
++// above all others.
++nsWindow* nsWindow::At(const LayoutDeviceIntPoint& aScreen) {
++  for (bool popups : {true, false}) {
++    for (size_t i = Windows().Length(); i-- > 0;) {
++      nsWindow* window = Windows()[i];
++      if (window->IsPopup() == popups && window->Id() &&
++          window->mSizeMode != nsSizeMode_Minimized &&
++          window->mBounds.Contains(aScreen)) {
++        return window;
++      }
++    }
++  }
++  return nullptr;
++}
++
++bool nsWindow::IsLeftButtonDown() { return sButtons & 1; }
++void nsWindow::ReleaseLeftButton() { sButtons &= ~1; }
++LayoutDeviceIntPoint nsWindow::LastPointer() { return sPointer; }
++
++/* ---- coming and going ---- */
++
++nsresult nsWindow::Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
++                          const InitData& aInitData) {
++  BaseCreate(aParent, aInitData);
++  mBounds = aRect;
++  mTransparency = aInitData.mTransparencyMode;
++  {
++    MutexAutoLock lock(mLock);
++    mOpaque = mTransparency == TransparencyMode::Opaque;
++  }
++  UpdateTop();
++  return NS_OK;
++}
++
++void nsWindow::Destroy() {
++  if (mDestroyed) {
++    return;
++  }
++  mDestroyed = true;
++  mVisible = false;
++  // After this nobody draws any more.
++  DestroyLayerManager();
++  Close();
++  nsIWidget::OnDestroy();
++  nsIWidget::Destroy();
++}
++
++void nsWindow::Show(bool aState) {
++  if (mDestroyed || mVisible == aState) {
++    return;
++  }
++  mVisible = aState;
++  if (aState) {
++    Open();
++  } else {
++    Close();
++  }
++}
++
++void nsWindow::Open() {
++  if (mWindowType == WindowType::Invisible) {
++    return;
++  }
++  int id = 0;
++  if (IsPopup()) {
++    nsWindow* top = Top();
++    int parent = 0;
++    if (top && top != this) {
++      MutexAutoLock lock(top->mLock);
++      parent = top->mId;
++    }
++    if (!parent) {
++      return;
++    }
++    const auto at = mBounds.TopLeft() - top->mBounds.TopLeft();
++    id = xw_popup(parent, at.x, at.y, std::max(mBounds.width, 1),
++                  std::max(mBounds.height, 1));
++  } else {
++    int w = std::max(mBounds.width, 160), h = std::max(mBounds.height, 80);
++    const SizeConstraints limits = GetSizeConstraints();
++    const bool fixed = mBorderStyle != BorderStyle::Default &&
++                       mBorderStyle != BorderStyle::All &&
++                       !(mBorderStyle & BorderStyle::ResizeH);
++    nsCString title;
++    {
++      MutexAutoLock lock(mLock);
++      title = mTitle;
++    }
++    id = xw_create(title.get(), "web", &w, &h, limits.mMinSize.width,
++                   limits.mMinSize.height, fixed ? XW_FIXED : 0);
++    if (id) {
++      SetOuterSize(LayoutDeviceIntSize(w, h), true);
++      if (mCustomTitlebar) {
++        xw_buttons(id, 20, 22);
++      }
++    }
++  }
++  if (!id) {
++    NS_WARNING("The desktop has not opened a window");
++    return;
++  }
++  mCursorShape = XW_ARROW;
++  {
++    MutexAutoLock lock(mLock);
++    mId = id;
++    // Something may have been drawn already.
++    if (mBack && mBackSize == mClient) {
++      PresentLocked(nullptr);
++    }
++  }
++  if (mWantedMode != nsSizeMode_Normal) {
++    SetSizeMode(mWantedMode);
++  }
++  if (mWidgetListener) {
++    mWidgetListener->PaintWindow(this);
++  }
++}
++
++void nsWindow::Close() {
++  int id;
++  {
++    MutexAutoLock lock(mLock);
++    id = mId;
++    mId = 0;
++    mActive = false;
++    xw_surface_free(&mSurface);
++  }
++  mMayDrag = false;
++  if (id) {
++    xw_destroy(id);
++  }
++}
++
++/* ---- place and size ---- */
++
++// The usual title bar is there unless the window draws one, or needs none.
++void nsWindow::UpdateTop() {
++  MutexAutoLock lock(mLock);
++  const bool wanted = !IsPopup() && mWindowType != WindowType::Invisible &&
++                      !mCustomTitlebar && mSizeMode != nsSizeMode_Fullscreen;
++  mTop = wanted ? XW_TITLE_H : 0;
++  mClient = LayoutDeviceIntSize(std::max(mBounds.width, 0),
++                                std::max(mBounds.height - mTop, 0));
++}
++
++void nsWindow::SetOuterSize(const LayoutDeviceIntSize& aSize, bool aNotify) {
++  const LayoutDeviceIntSize before = GetClientSize();
++  mBounds.SizeTo(aSize);
++  UpdateTop();
++  const LayoutDeviceIntSize size = GetClientSize();
++  if (!aNotify || size == before) {
++    return;
++  }
++  RefPtr<nsWindow> self = this;
++  if (mWidgetListener) {
++    mWidgetListener->WindowResized(this, size);
++  }
++  if (mAttachedWidgetListener) {
++    mAttachedWidgetListener->WindowResized(this, size);
++  }
++}
++
++LayoutDeviceIntSize nsWindow::GetClientSize() {
++  MutexAutoLock lock(mLock);
++  return mClient;
++}
++
++LayoutDeviceIntPoint nsWindow::GetClientOffset() {
++  MutexAutoLock lock(mLock);
++  return LayoutDeviceIntPoint(0, mTop);
++}
++
++LayoutDeviceIntRect nsWindow::GetClientBounds() {
++  return LayoutDeviceIntRect(WidgetToScreenOffset(), GetClientSize());
++}
++
++LayoutDeviceIntPoint nsWindow::WidgetToScreenOffset() {
++  return mBounds.TopLeft() + GetClientOffset();
++}
++
++void nsWindow::Move(const DesktopPoint& aPoint) {
++  const auto point =
++      LayoutDeviceIntPoint::Round(aPoint * GetDesktopToDeviceScale());
++  if (!IsPopup()) {
++    // The user and the desktop decide where windows are. Before it is shown
++    // the wish at least serves those who ask for it.
++    MutexAutoLock lock(mLock);
++    if (!mId) {
++      mBounds.MoveTo(point);
++    }
++    return;
++  }
++  if (point == mBounds.TopLeft()) {
++    return;
++  }
++  MoveTo(point);
++  nsWindow* top = Top();
++  MutexAutoLock lock(mLock);
++  if (mId && top) {
++    const auto at = mBounds.TopLeft() - top->mBounds.TopLeft();
++    xw_place(mId, at.x, at.y);
++  }
++}
++
++void nsWindow::MoveTo(const LayoutDeviceIntPoint& aPoint) {
++  if (mBounds.TopLeft() == aPoint) {
++    return;
++  }
++  mBounds.MoveTo(aPoint);
++  NotifyWindowMoved(aPoint);
++}
++
++void nsWindow::Resize(const DesktopSize& aSize, bool aRepaint) {
++  int32_t width = NSToIntRound(aSize.width);
++  int32_t height = NSToIntRound(aSize.height);
++  ConstrainSize(&width, &height);
++  const LayoutDeviceIntSize size(std::max(width, 1), std::max(height, 1));
++  if (size == mBounds.Size()) {
++    return;
++  }
++  SetOuterSize(size, true);
++  if (!IsPopup()) {
++    MutexAutoLock lock(mLock);
++    if (mId) {
++      xw_size(mId, size.width, size.height);
++    }
++  }
++}
++
++void nsWindow::Resize(const DesktopRect& aRect, bool aRepaint) {
++  Move(aRect.TopLeft());
++  Resize(aRect.Size(), aRepaint);
++}
++
++void nsWindow::SetMode(nsSizeMode aMode) {
++  if (mSizeMode == aMode) {
++    return;
++  }
++  const bool full = mSizeMode == nsSizeMode_Fullscreen;
++  mSizeMode = mWantedMode = aMode;
++  RefPtr<nsWindow> self = this;
++  if (full != (aMode == nsSizeMode_Fullscreen)) {
++    // The title bar comes or goes.
++    SetOuterSize(mBounds.Size(), true);
++  }
++  if (mWidgetListener) {
++    mWidgetListener->SizeModeChanged(aMode);
++  }
++}
++
++void nsWindow::SetSizeMode(nsSizeMode aMode) {
++  int id;
++  {
++    MutexAutoLock lock(mLock);
++    id = mId;
++  }
++  if (IsPopup() || aMode == mSizeMode) {
++    return;
++  }
++  if (!id) {
++    mWantedMode = aMode;
++    return;
++  }
++  // The answer is an XW_PLACE with the new state.
++  switch (aMode) {
++    case nsSizeMode_Minimized:
++      xw_state(id, XW_MINIMIZE);
++      break;
++    case nsSizeMode_Fullscreen:
++      xw_state(id, XW_FULLSCREEN);
++      break;
++    case nsSizeMode_Maximized:
++      xw_state(id, XW_ZOOM);
++      break;
++    default:
++      if (mSizeMode == nsSizeMode_Fullscreen) {
++        xw_state(id, XW_BACK);
++      } else if (mSizeMode == nsSizeMode_Maximized) {
++        xw_state(id, XW_ZOOM);
++      } else {
++        xw_state(id, XW_RAISE);
++      }
++      break;
++  }
++}
++
++nsresult nsWindow::MakeFullScreen(bool aFullScreen) {
++  if (aFullScreen != (mSizeMode == nsSizeMode_Fullscreen)) {
++    SetSizeMode(aFullScreen ? nsSizeMode_Fullscreen : nsSizeMode_Normal);
++  }
++  return NS_OK;
++}
++
++void nsWindow::SetFocus(Raise aRaise, dom::CallerType aCallerType) {
++  if (aRaise != Raise::Yes) {
++    return;
++  }
++  if (nsWindow* top = Top()) {
++    MutexAutoLock lock(top->mLock);
++    if (top->mId) {
++      xw_state(top->mId, XW_RAISE);
++    }
++  }
++}
++
++/* ---- looks ---- */
++
++void nsWindow::Invalidate(const LayoutDeviceIntRect& aRect) {
++  // Whoever changes something has it drawn anew. What is on the screen stays
++  // there without our help.
++}
++
++nsresult nsWindow::SetTitle(const nsAString& aTitle) {
++  MutexAutoLock lock(mLock);
++  mTitle = NS_ConvertUTF16toUTF8(aTitle);
++  if (mId && !IsPopup()) {
++    xw_title(mId, mTitle.get());
++    DrawTitleLocked(true);
++  }
++  return NS_OK;
++}
++
++void nsWindow::SetCustomTitlebar(bool aState) {
++  if (mCustomTitlebar == aState) {
++    return;
++  }
++  mCustomTitlebar = aState;
++  {
++    MutexAutoLock lock(mLock);
++    if (mId) {
++      xw_buttons(mId, 20, aState ? 22 : XW_TITLE_H / 2);
++    }
++  }
++  SetOuterSize(mBounds.Size(), true);
++}
++
++void nsWindow::SetTransparencyMode(TransparencyMode aMode) {
++  if (mTransparency == aMode) {
++    return;
++  }
++  mTransparency = aMode;
++  MutexAutoLock lock(mLock);
++  mOpaque = aMode == TransparencyMode::Opaque;
++}
++
++void nsWindow::SetCursor(const Cursor& aCursor) {
++  nsIWidget::SetCursor(aCursor);
++  // Pictures as pointers are not possible; each comes with a usual one for
++  // this case.
++  int shape;
++  switch (aCursor.mDefaultCursor) {
++    case eCursor_select:
++    case eCursor_vertical_text:
++      shape = XW_TEXT;
++      break;
++    case eCursor_hyperlink:
++      shape = XW_HAND;
++      break;
++    case eCursor_w_resize:
++    case eCursor_e_resize:
++    case eCursor_ew_resize:
++    case eCursor_col_resize:
++      shape = XW_H;
++      break;
++    case eCursor_n_resize:
++    case eCursor_s_resize:
++    case eCursor_ns_resize:
++    case eCursor_row_resize:
++      shape = XW_V;
++      break;
++    case eCursor_nw_resize:
++    case eCursor_se_resize:
++    case eCursor_nwse_resize:
++      shape = XW_NWSE;
++      break;
++    case eCursor_ne_resize:
++    case eCursor_sw_resize:
++    case eCursor_nesw_resize:
++      shape = XW_NESW;
++      break;
++    case eCursor_move:
++    case eCursor_grab:
++    case eCursor_grabbing:
++    case eCursor_all_scroll:
++      shape = XW_ALL;
++      break;
++    case eCursor_crosshair:
++    case eCursor_cell:
++      shape = XW_CROSS;
++      break;
++    case eCursor_none:
++      shape = XW_NONE;
++      break;
++    default:
++      shape = XW_ARROW;
++      break;
++  }
++  if (shape == mCursorShape) {
++    return;
++  }
++  MutexAutoLock lock(mLock);
++  if (mId) {
++    mCursorShape = shape;
++    xw_cursor(mId, shape);
++  }
++}
++
++/* ---- pictures ---- */
++
++already_AddRefed<DrawTarget> nsWindow::StartRemoteDrawingInRegion(
++    const LayoutDeviceIntRegion& aInvalidRegion) {
++  MutexAutoLock lock(mLock);
++  if (mClient.IsEmpty()) {
++    return nullptr;
++  }
++  // Drawn is in memory of our own: in the shared one the desktop would show
++  // pictures that are half finished.
++  if (!mBack || mBackSize != mClient) {
++    mBackSize = mClient;
++    mBack = MakeUnique<uint32_t[]>(size_t(mBackSize.width) *
++                                   size_t(mBackSize.height));
++  }
++  return Factory::CreateDrawTargetForData(
++      BackendType::SKIA, reinterpret_cast<uint8_t*>(mBack.get()),
++      mBackSize.ToUnknownSize(), mBackSize.width * 4,
++      SurfaceFormat::B8G8R8A8);
++}
++
++void nsWindow::EndRemoteDrawingInRegion(
++    DrawTarget* aDrawTarget, const LayoutDeviceIntRegion& aInvalidRegion) {
++  MutexAutoLock lock(mLock);
++  PresentLocked(&aInvalidRegion);
++}
++
++// aRegion: what is new, nullptr: everything.
++void nsWindow::PresentLocked(const LayoutDeviceIntRegion* aRegion) {
++  if (!mId || !mBack) {
++    return;
++  }
++  const int w = mBackSize.width, h = mBackSize.height;
++  const LayoutDeviceIntRect all(0, 0, w, h);
++  const bool fresh = mSurface.w != w || mSurface.h != h + mTop;
++  if (fresh && !xw_surface(&mSurface, mId, w, h + mTop)) {
++    return;
++  }
++  LayoutDeviceIntRegion region(all);
++  if (aRegion && !fresh) {
++    region.AndWith(*aRegion);
++  }
++  if (region.IsEmpty()) {
++    return;
++  }
++  for (auto iter = region.RectIter(); !iter.Done(); iter.Next()) {
++    const LayoutDeviceIntRect& r = iter.Get();
++    for (int y = r.y; y < r.YMost(); y++) {
++      const uint32_t* from = mBack.get() + size_t(y) * w + r.x;
++      uint32_t* to = mSurface.px + size_t(y + mTop) * w + r.x;
++      if (mOpaque) {
++        for (int x = 0; x < r.width; x++) {
++          to[x] = from[x] | 0xFF000000;
++        }
++      } else {
++        memcpy(to, from, size_t(r.width) * 4);
++      }
++    }
++  }
++  if (fresh) {
++    DrawTitleLocked(false);
++    xw_present(mId, 0, 0, w, h + mTop);
++  } else {
++    const LayoutDeviceIntRect r = region.GetBounds();
++    xw_present(mId, r.x, r.y + mTop, r.width, r.height);
++  }
++}
++
++void nsWindow::DrawTitleLocked(bool aPresent) {
++  if (!mTop || !mSurface.px || mSurface.h <= mTop) {
++    return;
++  }
++  xw_titlebar(mSurface.px, mSurface.w, mSurface.w, mTitle.get(), mActive);
++  if (aPresent) {
++    xw_present(mId, 0, 0, mSurface.w, mTop);
++  }
++}
++
++/* ---- events ---- */
++
++void nsWindow::HandleEvent(const xw_event& aEvent) {
++  RefPtr<nsWindow> window = Find(aEvent.win);
++  if (!window || window->mDestroyed) {
++    return;
++  }
++  switch (aEvent.type) {
++    case XW_KEY:
++      window->OnKey(aEvent);
++      break;
++    case XW_MOUSE:
++      window->OnMouse(aEvent);
++      break;
++    case XW_SIZE:
++      // Whether it has the whole screen comes with it, so that the title bar
++      // is right from the first picture on.
++      if ((aEvent.state == XW_FULL) !=
++          (window->mSizeMode == nsSizeMode_Fullscreen)) {
++        window->SetMode(aEvent.state == XW_FULL ? nsSizeMode_Fullscreen
++                                                : nsSizeMode_Normal);
++      }
++      window->SetOuterSize(LayoutDeviceIntSize(aEvent.w, aEvent.h), true);
++      break;
++    case XW_PLACE: {
++      const LayoutDeviceIntPoint to(aEvent.x, aEvent.y);
++      const LayoutDeviceIntPoint by = to - window->mBounds.TopLeft();
++      window->SetMode(aEvent.state & XW_MINIMIZED   ? nsSizeMode_Minimized
++                      : aEvent.state & XW_FULL      ? nsSizeMode_Fullscreen
++                      : aEvent.state & XW_MAXIMIZED ? nsSizeMode_Maximized
++                                                    : nsSizeMode_Normal);
++      // The desktop has already moved the popups with it.
++      nsTArray<RefPtr<nsWindow>> all;
++      for (nsWindow* other : Windows()) {
++        if (other->IsPopup() && other->mVisible && other->Top() == window) {
++          all.AppendElement(other);
++        }
++      }
++      window->MoveTo(to);
++      for (const auto& popup : all) {
++        popup->MoveTo(popup->mBounds.TopLeft() + by);
++      }
++      break;
++    }
++    case XW_FOCUS:
++      window->OnFocus(aEvent.down);
++      break;
++    case XW_CLOSE:
++      Rollup(nullptr, false);
++      if (window->mWidgetListener) {
++        window->mWidgetListener->RequestWindowClose(window);
++      }
++      break;
++  }
++}
++
++void nsWindow::OnFocus(bool aFocused) {
++  {
++    MutexAutoLock lock(mLock);
++    mActive = aFocused;
++    DrawTitleLocked(true);
++  }
++  if (aFocused) {
++    Windows().RemoveElement(this);
++    Windows().AppendElement(this);
++  } else {
++    if (RefPtr<nsDragSession> drag = nsDragSession::Active()) {
++      drag->Cancel();
++    }
++    sButtons = 0;
++    mMayDrag = false;
++    Rollup(nullptr, false);
++  }
++  if (mWidgetListener) {
++    if (aFocused) {
++      mWidgetListener->WindowActivated();
++    } else {
++      mWidgetListener->WindowDeactivated();
++    }
++  }
++}
++
++Modifiers nsWindow::ModifiersFrom(int aMods) {
++  Modifiers modifiers = MODIFIER_NONE;
++  if (aMods & XW_SHIFT) modifiers |= MODIFIER_SHIFT;
++  if (aMods & XW_CTRL) modifiers |= MODIFIER_CONTROL;
++  if (aMods & XW_ALT) modifiers |= MODIFIER_ALT;
++  if (aMods & XW_ALTGR) modifiers |= MODIFIER_ALTGRAPH;
++  if (aMods & XW_SUPER) modifiers |= MODIFIER_META;
++  if (aMods & XW_CAPS) modifiers |= MODIFIER_CAPSLOCK;
++  return modifiers;
++}
++
++// Closes menus, except when the event belongs to one of them. aPoint: where it
++// happened on the screen, nullptr: close them in any case. True: the event is
++// used up.
++bool nsWindow::Rollup(const LayoutDeviceIntPoint* aPoint, bool aWheel) {
++  nsIRollupListener* listener = GetActiveRollupListener();
++  if (!listener) {
++    return false;
++  }
++  nsCOMPtr<nsIWidget> widget = listener->GetRollupWidget();
++  if (!widget || (aPoint && widget->GetBounds().Contains(*aPoint))) {
++    return false;
++  }
++  bool used = false;
++  if (aWheel) {
++    used = listener->ShouldConsumeOnMouseWheelEvent();
++    if (!listener->ShouldRollupOnMouseWheelEvent()) {
++      return used;
++    }
++  }
++  nsIRollupListener::RollupOptions options;
++  if (aPoint) {
++    // A press in the menu that the open one belongs to closes only the latter.
++    AutoTArray<nsIWidget*, 5> chain;
++    const uint32_t same = listener->GetSubmenuWidgetChain(&chain);
++    for (uint32_t i = 0; i < chain.Length(); i++) {
++      if (chain[i]->GetBounds().Contains(*aPoint)) {
++        if (i < same) {
++          return used;
++        }
++        options.mCount = same;
++        break;
++      }
++    }
++    if (!aWheel) {
++      options.mPoint = aPoint;
++    }
++  }
++  return listener->Rollup(options) || used;
++}
++
++void nsWindow::SendMouse(EventMessage aMessage, const xw_event& aEvent,
++                         int aButton, nsEventStatus* aContent) {
++  WidgetMouseEvent event(true, aMessage, this, WidgetMouseEvent::eReal);
++  event.mRefPoint = LayoutDeviceIntPoint(aEvent.x, aEvent.y) - GetClientOffset();
++  event.mModifiers = ModifiersFrom(aEvent.mods);
++  event.mButtons = sButtons;
++  event.AssignEventTime(WidgetEventTime());
++  if (aMessage == eMouseDown || aMessage == eMouseUp) {
++    event.mButton = aButton == 2   ? MouseButton::eSecondary
++                    : aButton == 4 ? MouseButton::eMiddle
++                                   : MouseButton::ePrimary;
++    event.mClickCount = std::max(aEvent.clicks, 1);
++  }
++  if (aMessage == eMouseExitFromWidget) {
++    event.mExitFrom = Some(IsPopup() ? WidgetMouseEvent::ePlatformChild
++                                     : WidgetMouseEvent::ePlatformTopLevel);
++  }
++  const ContentAndAPZEventStatus status = DispatchInputEvent(&event);
++  if (aContent) {
++    *aContent = status.mContentStatus;
++  }
++}
++
++void nsWindow::SendContextMenu(const xw_event& aEvent, bool aByKey) {
++  WidgetPointerEvent event(true, eContextMenu, this,
++                           aByKey ? WidgetMouseEvent::eContextMenuKey
++                                  : WidgetMouseEvent::eNormal);
++  if (!aByKey) {
++    event.mRefPoint =
++        LayoutDeviceIntPoint(aEvent.x, aEvent.y) - GetClientOffset();
++    event.mClickCount = 1;
++  }
++  event.mModifiers = ModifiersFrom(aEvent.mods);
++  event.mButtons = sButtons;
++  event.AssignEventTime(WidgetEventTime());
++  DispatchInputEvent(&event);
++}
++
++void nsWindow::OnMouse(const xw_event& aEvent) {
++  if (aEvent.kind != XW_LEAVE) {
++    sPointer = mBounds.TopLeft() + LayoutDeviceIntPoint(aEvent.x, aEvent.y);
++  }
++  if (RefPtr<nsDragSession> drag = nsDragSession::Active()) {
++    drag->OnMouse(this, aEvent);
++    return;
++  }
++  switch (aEvent.kind) {
++    case XW_LEAVE:
++      SendMouse(eMouseExitFromWidget, aEvent, 0);
++      break;
++    case XW_WHEEL:
++      OnWheel(aEvent);
++      break;
++    case XW_DOWN:
++    case XW_UP:
++      for (int button : {1, 2, 4}) {
++        if (aEvent.buttons & button && !mDestroyed) {
++          OnButton(aEvent, button, aEvent.kind == XW_DOWN);
++        }
++      }
++      break;
++    default: {
++      const LayoutDeviceIntPoint at(aEvent.x, aEvent.y);
++      if (mMayDrag && sButtons & 1 &&
++          (std::abs(at.x - mPressed.x) >= 4 ||
++           std::abs(at.y - mPressed.y) >= 4)) {
++        // From here on the desktop has the pointer, and we do not hear when
++        // the button is let go.
++        mMayDrag = false;
++        sButtons &= ~1;
++        xw_event up = aEvent;
++        up.x = mPressed.x;
++        up.y = mPressed.y;
++        up.clicks = 1;
++        SendMouse(eMouseUp, up, 1);
++        MutexAutoLock lock(mLock);
++        if (mId) {
++          xw_drag(mId);
++        }
++        break;
++      }
++      SendMouse(eMouseMove, aEvent, 0);
++      break;
++    }
++  }
++}
++
++void nsWindow::OnButton(const xw_event& aEvent, int aButton, bool aDown) {
++  const LayoutDeviceIntPoint at(aEvent.x, aEvent.y);
++  const LayoutDeviceIntPoint inside = at - GetClientOffset();
++  if (!aDown) {
++    if (!(sButtons & aButton)) {
++      return;  // its press closed a menu, or moved the window
++    }
++    sButtons &= ~aButton;
++    mMayDrag = false;
++    SendMouse(eMouseUp, aEvent, aButton);
++    return;
++  }
++
++  const LayoutDeviceIntPoint screen = mBounds.TopLeft() + at;
++  if (Rollup(&screen, false) || mDestroyed) {
++    return;
++  }
++  mPressed = at;
++  if (inside.y < 0) {  // the usual title bar
++    MutexAutoLock lock(mLock);
++    if (aButton == 1 && mId) {
++      if (aEvent.clicks == 2) {
++        xw_state(mId, XW_ZOOM);
++      } else {
++        xw_drag(mId);
++      }
++    }
++    return;
++  }
++  sButtons |= aButton;
++  nsEventStatus content = nsEventStatus_eIgnore;
++  SendMouse(eMouseDown, aEvent, aButton, &content);
++  if (mDestroyed) {
++    return;
++  }
++  if (aButton == 1 && content != nsEventStatus_eConsumeNoDefault &&
++      mDraggable.Contains(inside)) {
++    if (aEvent.clicks == 2) {
++      MutexAutoLock lock(mLock);
++      if (mId) {
++        xw_state(mId, XW_ZOOM);
++      }
++    } else {
++      mMayDrag = true;
++    }
++  }
++  if (aButton == 2) {
++    SendContextMenu(aEvent, false);
++  }
++}
++
++void nsWindow::OnWheel(const xw_event& aEvent) {
++  const LayoutDeviceIntPoint at(aEvent.x, aEvent.y);
++  const LayoutDeviceIntPoint screen = mBounds.TopLeft() + at;
++  if (Rollup(&screen, true) || mDestroyed) {
++    return;
++  }
++  WidgetWheelEvent event(true, eWheel, this);
++  event.mDeltaMode = dom::WheelEvent_Binding::DOM_DELTA_LINE;
++  event.mWheelTicksY = -aEvent.wheel;
++  event.mDeltaY = event.mLineOrPageDeltaY = -aEvent.wheel * 3;
++  event.mRefPoint = at - GetClientOffset();
++  event.mModifiers = ModifiersFrom(aEvent.mods);
++  event.mButtons = sButtons;
++  event.AssignEventTime(WidgetEventTime());
++  DispatchInputEvent(&event);
++}
++
++/* ---- keyboard ---- */
++
++TextEventDispatcherListener* nsWindow::GetNativeTextEventDispatcherListener() {
++  if (!mListener) {
++    mListener = new TextListener();
++  }
++  return mListener;
++}
++
++void* nsWindow::GetNativeData(uint32_t aDataType) {
++  if (aDataType != NS_RAW_NATIVE_IME_CONTEXT) {
++    return nullptr;
++  }
++  void* pseudo = GetPseudoIMEContext();
++  return pseudo ? pseudo : NS_ONLY_ONE_NATIVE_IME_CONTEXT;
++}
++
++void nsWindow::OnKey(const xw_event& aEvent) {
++  static bool sHeld[256];
++  const uint8_t code = uint8_t(aEvent.code);
++  const bool repeat = aEvent.down && sHeld[code];
++  sHeld[code] = aEvent.down;
++
++  if (RefPtr<nsDragSession> drag = nsDragSession::Active()) {
++    if (aEvent.down && aEvent.code == 1) {  // Esc
++      drag->Cancel();
++    }
++    return;
++  }
++
++  RefPtr<TextEventDispatcher> dispatcher = GetTextEventDispatcher();
++  if (NS_FAILED(dispatcher->BeginNativeInputTransaction())) {
++    return;
++  }
++  const EventMessage message = aEvent.down ? eKeyDown : eKeyUp;
++  WidgetKeyboardEvent event(true, message, this);
++  event.mModifiers = ModifiersFrom(aEvent.mods);
++  event.mIsRepeat = repeat;
++  event.AssignEventTime(WidgetEventTime());
++  XevyronKeys::Fill(event, aEvent.code, uint32_t(aEvent.ch));
++
++  RefPtr<nsWindow> self = this;
++  nsEventStatus status = nsEventStatus_eIgnore;
++  dispatcher->DispatchKeyboardEvent(message, event, status, nullptr);
++  if (!aEvent.down || mDestroyed) {
++    return;
++  }
++  dispatcher->MaybeDispatchKeypressEvents(event, status, nullptr);
++  if (mDestroyed || status == nsEventStatus_eConsumeNoDefault) {
++    return;
++  }
++  if (event.mKeyNameIndex == KEY_NAME_INDEX_ContextMenu ||
++      (event.mKeyNameIndex == KEY_NAME_INDEX_F10 && event.IsShift())) {
++    SendContextMenu(aEvent, true);
++  }
++}
+--- /dev/null
++++ b/widget/xevyron/nsWindow.h
+@@ -0,0 +1,139 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsWindow_h
++#define widget_xevyron_nsWindow_h
++
++#include <xevyron/window.h>
++
++#include "mozilla/Mutex.h"
++#include "mozilla/UniquePtr.h"
++#include "nsIWidget.h"
++
++// A window or a popup. The desktop draws the frame: rounded corners, a shadow
++// and three buttons at the upper left. Everything else is a picture in memory
++// that is shared with it. A window without a title bar of its own gets the
++// usual one, above the client area.
++class nsWindow final : public nsIWidget {
++ public:
++  nsWindow();
++
++  NS_INLINE_DECL_REFCOUNTING_INHERITED(nsWindow, nsIWidget)
++
++  // Called by nsAppShell for everything that comes from the desktop.
++  static void HandleEvent(const xw_event& aEvent);
++
++  // For dragging. The window of Firefox at a point of the screen, the topmost
++  // as far as we know: the desktop does not tell what lies above what.
++  static nsWindow* At(const LayoutDeviceIntPoint& aScreen);
++  static bool IsLeftButtonDown();
++  static void ReleaseLeftButton();
++  static LayoutDeviceIntPoint LastPointer();
++  static mozilla::Modifiers ModifiersFrom(int aMods);
++  nsWindow* Top();
++  int Id();
++
++  nsresult Create(nsIWidget* aParent, const LayoutDeviceIntRect& aRect,
++                  const InitData& aInitData) override;
++  using nsIWidget::Create;
++  void Destroy() override;
++  void Show(bool aState) override;
++  bool IsVisible() const override { return mVisible; }
++  void Move(const DesktopPoint& aPoint) override;
++  void Resize(const DesktopSize& aSize, bool aRepaint) override;
++  void Resize(const DesktopRect& aRect, bool aRepaint) override;
++  nsSizeMode SizeMode() override { return mSizeMode; }
++  void SetSizeMode(nsSizeMode aMode) override;
++  nsresult MakeFullScreen(bool aFullScreen) override;
++  void Enable(bool aState) override { mEnabled = aState; }
++  bool IsEnabled() const override { return mEnabled; }
++  void SetFocus(Raise aRaise, mozilla::dom::CallerType aCallerType) override;
++  LayoutDeviceIntRect GetBounds() override { return mBounds; }
++  LayoutDeviceIntRect GetClientBounds() override;
++  LayoutDeviceIntSize GetClientSize() override;
++  LayoutDeviceIntPoint GetClientOffset() override;
++  LayoutDeviceIntPoint WidgetToScreenOffset() override;
++  void Invalidate(const LayoutDeviceIntRect& aRect) override;
++  nsresult SetTitle(const nsAString& aTitle) override;
++  void SetCustomTitlebar(bool aState) override;
++  void UpdateWindowDraggingRegion(
++      const LayoutDeviceIntRegion& aRegion) override {
++    mDraggable = aRegion;
++  }
++  void SetCursor(const Cursor& aCursor) override;
++  void SetTransparencyMode(TransparencyMode aMode) override;
++  TransparencyMode GetTransparencyMode() override { return mTransparency; }
++  void SetInputContext(const InputContext& aContext,
++                       const InputContextAction& aAction) override {
++    mInputContext = aContext;
++  }
++  InputContext GetInputContext() override { return mInputContext; }
++  mozilla::widget::TextEventDispatcherListener*
++  GetNativeTextEventDispatcherListener() override;
++  void* GetNativeData(uint32_t aDataType) override;
++
++  // The thread of the compositor draws.
++  already_AddRefed<DrawTarget> StartRemoteDrawingInRegion(
++      const LayoutDeviceIntRegion& aInvalidRegion) override;
++  void EndRemoteDrawingInRegion(
++      DrawTarget* aDrawTarget,
++      const LayoutDeviceIntRegion& aInvalidRegion) override;
++
++ private:
++  ~nsWindow();
++
++  static nsWindow* Find(int aId);
++  bool IsPopup() const {
++    return mWindowType == mozilla::widget::WindowType::Popup;
++  }
++  void Open();
++  void Close();
++  void SetOuterSize(const LayoutDeviceIntSize& aSize, bool aNotify);
++  void MoveTo(const LayoutDeviceIntPoint& aPoint);
++  void SetMode(nsSizeMode aMode);
++  void UpdateTop();
++
++  void OnMouse(const xw_event& aEvent);
++  void OnButton(const xw_event& aEvent, int aButton, bool aDown);
++  void OnWheel(const xw_event& aEvent);
++  void OnKey(const xw_event& aEvent);
++  void OnFocus(bool aFocused);
++  void SendMouse(mozilla::EventMessage aMessage, const xw_event& aEvent,
++                 int aButton, nsEventStatus* aContent = nullptr);
++  void SendContextMenu(const xw_event& aEvent, bool aByKey);
++  static bool Rollup(const LayoutDeviceIntPoint* aPoint, bool aWheel);
++
++  void PresentLocked(const LayoutDeviceIntRegion* aRegion)
++      MOZ_REQUIRES(mLock);
++  void DrawTitleLocked(bool aPresent) MOZ_REQUIRES(mLock);
++
++  LayoutDeviceIntRect mBounds;  // on the screen, with the title bar
++  LayoutDeviceIntRegion mDraggable;
++  LayoutDeviceIntPoint mPressed;
++  InputContext mInputContext;
++  RefPtr<mozilla::widget::TextEventDispatcherListener> mListener;
++  nsSizeMode mSizeMode = nsSizeMode_Normal;
++  nsSizeMode mWantedMode = nsSizeMode_Normal;  // until the window is there
++  TransparencyMode mTransparency = TransparencyMode::Opaque;
++  int mCursorShape = XW_ARROW;
++  bool mVisible = false;
++  bool mEnabled = true;
++  bool mDestroyed = false;
++  bool mCustomTitlebar = false;
++  bool mMayDrag = false;  // the last press was where the window can be moved
++
++  // What both threads use.
++  mozilla::Mutex mLock{"nsWindow::mLock"};
++  int mId MOZ_GUARDED_BY(mLock) = 0;   // 0: the desktop does not show it
++  int mTop MOZ_GUARDED_BY(mLock) = 0;  // height of the usual title bar
++  LayoutDeviceIntSize mClient MOZ_GUARDED_BY(mLock);
++  mozilla::UniquePtr<uint32_t[]> mBack MOZ_GUARDED_BY(mLock);
++  LayoutDeviceIntSize mBackSize MOZ_GUARDED_BY(mLock);
++  struct xw_surface mSurface MOZ_GUARDED_BY(mLock) = {};
++  nsCString mTitle MOZ_GUARDED_BY(mLock);
++  bool mActive MOZ_GUARDED_BY(mLock) = false;
++  bool mOpaque MOZ_GUARDED_BY(mLock) = true;
++};
++
++#endif  // widget_xevyron_nsWindow_h
 --- a/xpcom/build/BinaryPath.h
 +++ b/xpcom/build/BinaryPath.h
 @@ -19,7 +19,10 @@

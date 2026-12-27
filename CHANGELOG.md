@@ -1,17 +1,30 @@
 # Changelog
 
-## Not finished yet
+## 0.18 (2026-12-27)
 
-The next part of Firefox is its large library. It is one program now, with its own files beside it. It loads pages from the web, runs their scripts and saves a picture of them. **Firefox cannot be used as a browser yet**: it has no windows.
+Firefox opens its windows on Xevyron OS and shows the web. **It is not a finished browser here**: it has no sound, no H.264 and no sandbox, and letters of many writing systems are missing. It is not part of the system and in no package; it is built from Mozilla's source on another computer. [docs/PORTING.md](docs/PORTING.md#the-large-library) says what works and what is missing.
+
+### Added
+
+- **`python tools/mozilla_large.py`** builds Firefox 153.9 ESR: it reads how the large library is made, runs the scripts that make parts of it, compiles all 2,956 files in C and C++ and all 566 packages in Rust, links them to one program of 184 MB, and with `pack` puts its pages, scripts and settings beside it. It needs `cbindgen`.
+- **`widget/xevyron`** in the patch for Mozilla's source connects Firefox to the system: windows, menus, hints, mouse and keyboard with all layouts, the clipboard, dragging inside of Firefox, and the dialog for files. `gfxXevyronPlatform` gives it typefaces.
+- **`<xevyron/window.h>`**: windows for programs that draw every pixel themselves, such as games and ports. It goes together with POSIX and C++, see [docs/API.md](docs/API.md#windows-for-programs-that-draw-themselves).
+- **`/apps/choose [open|save|folder] [PATH] [TITLE]`** asks for a file and writes the answer to its standard output, for scripts and for programs without the toolkit.
+- **`python tools/truefont.py FOLDER`** writes the typefaces of the system as TrueType files, for programs from elsewhere: Xevyron Sans and Xevyron Mono.
+- **For programs:** `<pwd.h>`, `<grp.h>`, `<net/if.h>`, `<sys/errno.h>` and `<dlfcn.h>` (whose functions fail, there are no shared libraries); `pipe2`, `gettid`, `strptime`, `timeradd` and its like, `struct sockaddr_in6`, `program_invocation_name`; `fcntl(fd, F_DUPFD_RDONLY, 0)`, a new descriptor for the same contents that can only read; `getprusage`, the time and memory of another process; `<ifaddrs.h>` with `getifaddrs`, the addresses of the network cards; `CLOCK_BOOTTIME`; and `ui_filedialog` can ask for a folder.
+
+### Changed
 
 - **The disk image for QEMU has 1 GB** instead of 256 MB. `python build.py` copies an image that is smaller into a new one, with all accounts, files, rights and times, compares everything, and keeps the old one as `xevyron-before-1024MB.img`. An image with damage is left as it is, and a larger one keeps its size. Before, another size in `tools/mkimage.py` would have replaced the image and deleted what was in it.
-
-- **`python tools/mozilla_large.py`** reads how the library is made, runs the scripts that make parts of it, counts what compiles for Xevyron OS (all 2,954 files in C and C++ and all 566 packages in Rust), and with `build` links it to one program of 184 MB, and with `pack` puts its pages, scripts and settings beside it. It needs `cbindgen`. What is missing is in [docs/PORTING.md](docs/PORTING.md#the-large-library).
-- **`widget/xevyron`** in the patch for Mozilla's source connects Firefox to the system, for now without windows, as with `--headless`; `gfxXevyronPlatform` gives it typefaces.
-- **`python tools/truefont.py FOLDER`** writes the typefaces of the system as TrueType files, for programs from elsewhere: Xevyron Sans and Xevyron Mono.
 - **`python tools/mozilla.py --unpack`** now unpacks what the library needs too: about 200,000 files with 2.3 GB.
-- **For programs:** `<pwd.h>`, `<grp.h>`, `<net/if.h>`, `<sys/errno.h>` and `<dlfcn.h>` (whose functions fail, there are no shared libraries); `pipe2`, `gettid`, `strptime`, `timeradd` and its like, `struct sockaddr_in6`, `program_invocation_name`; `fcntl(fd, F_DUPFD_RDONLY, 0)`, a new descriptor for the same contents that can only read; `getprusage`, the time and memory of another process; `<ifaddrs.h>` with `getifaddrs`, the addresses of the network cards; and `CLOCK_BOOTTIME`.
+
+### Fixed
+
+- **The picture of a minimised window in the Dock** stayed empty until the Dock was drawn again for another reason, for example when the pointer moved over it.
+- **`setvbuf` had no effect on `printf`:** what a program wrote to a file or a pipe waited until 4,096 bytes had come together, also when it had asked for line by line.
 - **`tools/xevrust.py` and `tools/mozilla.py`:** after a change of the standard library, or of a package that comes with Mozilla's source, cargo used what it had made before. It makes the packages again now, also with a newer cargo, which keeps its notes elsewhere.
+
+Programs made for older versions run unchanged.
 
 ## 0.17 (2026-12-26)
 

@@ -359,7 +359,8 @@ int ui_scroll(struct ui *u, struct rect v, int content, int *off) {
 
 /* ---- sheets: they get the real input while everything below gets none ---- */
 static struct ui real;
-static bool open_now, open_last;
+static bool open_now, open_last, plain;
+void ui_sheet_plain(bool on) { plain = on; }
 static void copy_input(struct ui *d, const struct ui *s) {
     d->mx = s->mx; d->my = s->my; d->down = s->down; d->pressed = s->pressed; d->released = s->released; d->right = s->right;
     d->dbl = s->dbl; d->wheel = s->wheel; d->key = s->key; d->ch = s->ch; d->mods = s->mods;
@@ -374,6 +375,7 @@ struct rect ui_sheet(struct ui *u, int w, int h) {
     open_now = true;
     u->live = u->c.clip = R(0, 0, u->w, u->h);
     if (open_last) copy_input(u, &real);
+    if (plain) return R((u->w - w) / 2, u->h - h - 4, w, h);
     float t = (float)MIN(u->now - since, 180ull) / 180;
     if (t < 1) u->moving = true;
     g_fill(&u->c, R(0, 0, u->w, u->h), ALPHA(0, (int)(t * (T.dark ? 90 : 46))));
@@ -417,15 +419,18 @@ int ui_prompt(struct ui *u, const char *title, char *b, size_t cap, const char *
 }
 
 /* ---- file chooser ---- */
-int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, bool save) {
+int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int kind) {
+    bool save = kind == FILE_SAVE || kind == FILE_SAVE_NEW, folder = kind == FILE_FOLDER;
     static const struct { const char *sym, *name, *path; } fav[] = {{"house", "Home", "/home"}, {"desktop", "Desktop", "/home/Desktop"}, {"doc", "Documents", "/home/Documents"}, {"download", "Downloads", "/home/Downloads"}, {"photo", "Pictures", "/home/Pictures"}, {"drive", "Xevyron OS", "/"}};
     static char dir[PATH_MAX], name[NAME_MAX + 1], shown[PATH_MAX];
     static struct dirent *ls;
     static struct volumeinfo vol[16];
     static int n, off, ret, over, nvol;
     static bool open_;
+    static u64 opened;
     if (!open_) {
         open_ = true;
+        opened = u->now;
         const char *b = path_base(path);
         strlcpy(name, save ? b : "", sizeof name);
         size_t dl = (size_t)(b - path);
@@ -436,7 +441,7 @@ int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, bool 
         shown[0] = 0;
         off = over = 0;
         nvol = volumes_mine(vol, (int)ARRAY_LEN(vol));
-        ui_focus(u, name);
+        if (!folder) ui_focus(u, name);
     }
     if (strcmp(shown, dir)) { free(ls); n = dir_list(dir, &ls, false); strlcpy(shown, dir, sizeof shown); off = 0; }
     ret = -1;
@@ -460,32 +465,34 @@ int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, bool 
     bool ok = false;
     for (int i = MAX(0, off / 28 - 1); i < n && i * 28 - off < list.h; i++) {
         struct rect c = R(list.x + 6, list.y + 6 + i * 28 - off, list.w - 20, 27);
-        bool sel = !strcmp(ls[i].name, name);
+        bool sel = !strcmp(ls[i].name, name), dull = folder && ls[i].type != FT_DIR;
         char full[PATH_MAX];
         path_join(full, sizeof full, dir, ls[i].name);
         if (sel) g_round(&u->c, c, 7, T.accent);
         icon_draw(&u->c, file_icon(full, ls[i].type), (float)c.x + 6, (float)c.y + 3, 21);
-        g_text_fit(&u->c, F_UI, R(c.x + 34, c.y, c.w - 40, c.h), ls[i].name, sel ? T.on_accent : T.text, -1);
-        if (ui_hover(u, c) && u->pressed) {
+        g_text_fit(&u->c, F_UI, R(c.x + 34, c.y, c.w - 40, c.h), ls[i].name, sel ? T.on_accent : dull ? T.faint : T.text, -1);
+        if (ui_hover(u, c) && u->pressed && !dull) {
             if (ls[i].type == FT_DIR) { if (u->dbl || !save) { strlcpy(dir, full, sizeof dir); shown[0] = 0; break; } }
             else { strlcpy(name, ls[i].name, sizeof name); ui_focus(u, name); if (u->dbl) ok = true; over = 0; }
         }
     }
     if (n <= 0) g_text_fit(&u->c, F_UI, list, "This folder is empty", T.faint, 0);
     u->c.clip = old;
-    int f = ui_field(u, R(list.x, r.y + r.h - 92, list.w, 32), name, sizeof name, save ? "File name" : "Choose a file");
+    int f = folder ? 0 : ui_field(u, R(list.x, r.y + r.h - 92, list.w, 32), name, sizeof name, save ? "File name" : "Choose a file");
     if (f == 1) over = 0;
     if (f == 2) ok = true;
     if (over) g_text_fit(&u->c, F_SMALL, R(r.x + 20, r.y + r.h - 48, r.w - 250, 30), "This file exists. Save again to replace it.", T.danger, -1);
-    if (ui_button2(u, R(r.x + r.w - 108, r.y + r.h - 48, 92, 30), save ? "Save" : "Open", BTN_PRIMARY, *name)) ok = true;
+    if (ui_button2(u, R(r.x + r.w - 108, r.y + r.h - 48, 92, 30), folder ? "Choose" : save ? "Save" : "Open", BTN_PRIMARY, folder || *name)) ok = true;
     if (ui_button(u, R(r.x + r.w - 208, r.y + r.h - 48, 92, 30), "Cancel") || u->key == KEY_ESC) ret = 0;
-    if (ok && *name) {
+    if (plain && u->now - opened < 550) ok = false; /* another program has opened this: a click or a key that was meant for something else chooses nothing */
+    if (ok && folder) { strlcpy(path, dir, cap); ret = 1; }
+    else if (ok && *name) {
         char full[PATH_MAX];
         struct stat st;
         if (name[0] == '/') strlcpy(full, name, sizeof full); else path_join(full, sizeof full, dir, name);
         bool ex = !stat(full, &st);
         if (ex && st.type == FT_DIR) { strlcpy(dir, full, sizeof dir); name[0] = 0; }
-        else if (save && ex && !over && strcmp(full, path)) over = 1;
+        else if (save && ex && !over && (kind == FILE_SAVE_NEW || strcmp(full, path))) over = 1;
         else if (save || ex) { strlcpy(path, full, cap); ret = 1; }
         u->again = true;
     }

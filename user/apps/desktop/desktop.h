@@ -98,6 +98,8 @@ struct win {
     struct glass_region staged[MAX_GLASS];
     int nstaged;
     struct tile *tile;          /* set for a widget: it is not in z[] and only a part of the requests works */
+    struct win *parent;         /* set for a popup: neither is it in z[]; want.x and want.y are its place inside the parent */
+    int told[3];                /* what the last GUI_MOVED said */
     bool restage, shown, minimized, hidden, maximized, snapped, waiting, full;
     struct canvas thumb;        /* picture for the dock while minimised */
     struct { struct rect from, to; u64 t0; int ms; } anim; /* geometry moving to a new place */
@@ -182,6 +184,7 @@ bool server_command(const char *menu, const char *label); /* entries of the menu
 /* dock.c */
 void dock_init(void);
 void dock_layout(void);
+void dock_arrived(void);                    /* a minimised window has reached its place */
 void dock_launched(const char *icon);       /* bounces until a window appears */
 struct rect dock_slot(struct win *w);       /* where a minimised window goes */
 bool dock_drop(const char *paths);          /* at the pointer */

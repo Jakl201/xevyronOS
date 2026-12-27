@@ -55,9 +55,52 @@ def windows(t):
     pid = v.window('Terminal')['pid']; v.press(':close', part='buttons'); t.ok('red button closes', v.gone('Terminal')); t.ok('its process has ended', wait(lambda: not re.search(r'^\s*%d ' % pid, v.sh('ps'), re.M), 3), v.sh('ps'))
     v.key('alt-f4'); t.ok('Alt+F4 closes', v.gone('Home')); t.eq('no window is left', v.windows(), [])
 
+@group()
+def drawn_windows(t):
+    """<xevyron/window.h>: tools/xcc/window.c draws every pixel itself, tells what happens to it and does what a file says."""
+    import build, novafs, xevcc; elf = TMP + '/window'; img = TMP + '/drawn.img'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/window.c']), 0)
+    build.test_image(img); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off); fs.write('users/user/window', open(elf, 'rb').read()); fs.close(); f.close(); v = t.desktop(image=img, snapshot=False); log = lambda: v.sh('cat /tmp/log').replace('\r', ''); seen = [0]
+    def told(*what, timeout=5):
+        """What it has said since the last time, once all of this is in it."""
+        s = ['']; good = wait(lambda: s.__setitem__(0, log()[seen[0]:]) or all(re.search(r'^%s$' % x, s[0], re.M) for x in what), timeout); seen[0] += len(s[0]) if good else 0; return good
+    def do(*c): v.sh('; '.join("echo '%s' >> /tmp/w" % x for x in c) + '; mv /tmp/w /tmp/window.do'); return wait(lambda: 'window.do' not in v.sh('ls /tmp'))
+    v.sh('chmod 755 /home/window'); v.sh('/home/window > /tmp/log &'); w = v.window('Drawn by hand'); X, Y = w['x'], w['y']; t.eq('it has the size it asked for', (w['w'], w['h']), (500, 300)); t.ok('and knows size, place and focus', told('created 500x300', 'place %d,%d state 0' % (X, Y), 'focus 1'), log())
+    px = lambda x, y: picture(v.shot(os.path.join(TMP, 'drawn-%d.png' % v.p.pid))).getpixel((x, y))[:3]; colour = lambda x, y, c: wait(lambda: px(x, y) == c, 4); red, green = (255, 0, 0), (0, 255, 0)
+    do('i'); t.ok('size of the screen and what bar and Dock leave free', told(r'screen 1 1440,900 work \d+,(2[89]|3\d) 14\d\d,?x?\d+'), log())
+    do('p 400 200 200 150'); told('popup there'); t.ok('a popup reaches out of its window', colour(X + 540, Y + 280, red)); t.shot(v, 'drawn-popup'); t.eq('it is no window of its own', len(v.windows()), 1)
+    v.click(X + 540, Y + 280); t.ok('a click into it', told('popup press 1 at 140,80 clicks 1 mods 0', r'popup release 1 at 140,80 .*'), log()); v.click(X + 408, Y + 208); t.ok('its clear edge lets clicks through', told('window press 1 at 408,208 clicks 1 mods 0'), log())
+    v.click(X + 200, Y + 120, 'right'); t.ok('the right button', told('window press 2 at 200,120 clicks 1 mods 0'), log()); v.click(X + 100, Y + 220, n=2); t.ok('a double click', told('window press 1 at 100,220 clicks 2 mods 0'), log()); v.wheel(True); v.wheel(False); t.ok('the wheel', told('window wheel 1', 'window wheel -1'), log())
+    v.type('aZ'); v.key('ctrl-c'); t.ok('keys: place, letter and modifiers', told('key 30 down letter 97 mods 0', 'key 30 up .*', 'key 44 down letter 90 mods 1', 'key 46 down letter 99 mods 2'), log())
+    v.drag(X + 200, Y + 15, X + 260, Y - 25); X += 60; Y -= 40; t.ok('its own title bar moves it, and it hears where to', told('place %d,%d state 0' % (X, Y)), log()); t.ok('the popup comes along', colour(X + 540, Y + 280, red)); do('m 10 60'); t.ok('a popup can be moved', colour(X + 100, Y + 130, red)); do('g 260 120'); t.ok('and have another size', colour(X + 230, Y + 120, green))
+    start(v, '/apps/calculator', 'Calculator'); c = v.window('Calculator'); told('focus 0'); do('P %d' % c['id']); t.ok('no popups in the windows of others', told('popup of a stranger refused'), log()); do('z 5'); time.sleep(.3); t.eq('and no way to take the focus from others', focused(v), 'Calculator'); v.key('alt-f4'); v.gone('Calculator'); told('focus 1')
+    do('w Gr\u00fc\u00dfe', 'r'); a = re.findall(r'clipboard (\d+): Gr\u00fc\u00dfe', log()); do('r'); b = re.findall(r'clipboard (\d+): Gr\u00fc\u00dfe', log()); do('w Gr\u00fc\u00dfe', 'r'); n = re.findall(r'clipboard (\d+): Gr\u00fc\u00dfe', log()); t.ok('the clipboard, and a number that changes with it', len(n) == 3 and n[0] == n[1] != n[2], n)
+    do('s 640 400'); t.ok('another size on request', told('size 640x400 state 0') and wait(lambda: geo(v.window('Drawn'))[2:] == (640, 400)), log()); do('t Another title'); t.ok('another title', v.window('Another title')); do('j'); t.ok('four threads draw at once', told('four threads have drawn'), log())
+    do('z 0'); t.ok('zoomed', told(r'size 14\d\dx7\d\d state 0', r'place \d+,\d+ state 4'), log()); do('z 0'); told('size 640x400 state 0'); do('z 1'); t.ok('the whole screen', told('size 1440x900 state 32', 'place 0,0 state 32'), log()); do('z 2'); t.ok('and back', told('size 640x400 state 0', r'place \d+,\d+ state 0'), log())
+    do('z 4'); t.ok('into the Dock, and it knows', told(r'place .* state 2', 'focus 0'), log()); x, y, a, b = geo(v.window('Another title')); t.ok('the popup goes with it', wait(lambda: px(x + 230, y + 120) != green)); do('z 5'); t.ok('and up again', told('focus 1', r'place .* state 0')) ; t.ok('with its popup', colour(x + 230, y + 120, green)); do('x'); t.ok('until that is closed', wait(lambda: px(x + 230, y + 120) != green))
+    dark = 'theme=dark' in conf(v); v.sh('/apps/settings &'); v.window('System Settings'); v.press('Appearance', nth=0); v.press('Light' if dark else 'Dark', dy=-60); t.ok('it hears of another theme', told('theme'), log()); v.key('alt-f4'); v.gone('System Settings')
+    do('h 4'); time.sleep(.5); t.ok('a program that is busy does not look dead', v.windows()[0]['title'] == 'Another title', v.windows()); told('done', timeout=8); do('t Stays'); v.press(':close', part='buttons'); t.ok('it may ask before it closes', told('close') and v.window('Stays'), log()); do('t Goes'); v.window('Goes'); v.press(':close', part='buttons'); t.ok('or close', v.gone('Goes') and wait(lambda: '/home/window' not in v.sh('ps')), v.windows())
+    out = (v.sh('/home/window > /tmp/log &'), v.window('Drawn'), v.sh('kill %s' % re.search(r'^\s*(\d+) .*desktop', v.sh('ps'), re.M)[1]), time.sleep(3), log())[-1]; t.ok('it hears that the desktop is gone', 'lost' in out, out)
+
 BARS = {'terminal': ('Terminal', 'File', 'Edit', 'View', 'Shell'), 'files': ('Finder', 'File', 'Edit', 'View', 'Go'), 'editor': ('Text Editor', 'File', 'Edit', 'View', 'Go'), 'browser': ('Web Viewer', 'File', 'Edit', 'View', 'History', 'Bookmarks'),
         'calculator': ('Calculator', 'File', 'Edit', 'View'), 'monitor': ('System Monitor', 'File', 'Edit', 'View', 'Process'), 'settings': ('System Settings', 'File', 'Edit', 'View'), 'paint': ('Paint', 'File', 'Edit', 'View', 'Picture', 'Tools'),
         'player': ('Player', 'File', 'Playback'), 'studio': ('Studio', 'File', 'Edit', 'Program', 'Debug', 'View'), 'snake': ('Snake', 'Game'), 'about': ('About Xevyron OS', 'File')}
+
+@group(30)
+def choosing_files(t):
+    """The program choose, which asks for a file on behalf of scripts and of programs without the toolkit"""
+    v = t.desktop(); v.sh('mkdir /home/Box; echo old > /home/Box/there.txt')
+    def ask(what, title, early=False): v.sh("echo '/apps/choose %s > /tmp/out; echo =$? >> /tmp/out' > /tmp/ask.sh; rm -f /tmp/out; sh /tmp/ask.sh &" % what); w = v.window(title); time.sleep(0 if early else .6); return w
+    said = lambda: v.sh('cat /tmp/out') if '=' in v.sh('cat /tmp/out') else ''
+    ask('open /home/Box/', 'Open'); v.press('there.txt', n=2); t.becomes('a file', said, '/home/Box/there.txt\n=0\n')
+    ask('save /home/Box/there.txt "Keep This"', 'Keep This'); v.press('Save'); t.ok('a suggested name that exists is not taken without a question', v.sees('This file exists*') and not said(), v.texts()); v.press('Save'); t.becomes('and then it is', said, '/home/Box/there.txt\n=0\n')
+    ask('save /home/Box/there.txt', 'Save As'); v.sees(':field*'); v.key('ctrl-a'); v.type('new.txt\n'); t.becomes('a new name needs no question', said, '/home/Box/new.txt\n=0\n'); t.eq('it only asks and changes nothing', v.sh('cat /home/Box/*'), 'old\n')
+    ask('folder /home/Box/', 'Choose a Folder'); v.press('there.txt'); t.ok('a file is no folder', not said() and v.window('Choose a Folder')); v.press('Choose'); t.becomes('a folder', said, '/home/Box\n=0\n')
+    def early():
+        ask('save /home/Box/early.txt', 'Save As', True); v.key('ret'); time.sleep(.8); still = not said(); v.key('ret'); return wait(said) and still
+    t.ok('a key right after it has appeared, which was meant for something else, chooses nothing', any(early() for _ in range(3)))
+    ask('open', 'Open'); v.key('esc'); t.becomes('nothing', said, '=1\n'); t.ok('another wish is refused', 'usage' in v.sh('/apps/choose what 2>&1'))
+    ask('open', 'Open'); v.sh('kill %s' % next(l.split()[0] for l in v.sh('ps').split('\n') if l.split()[-1:] == ['sh'] and int(l.split()[0]) > 20)); t.ok('it goes when nobody waits for the answer', v.gone('Open') is not False)
+
 @group()
 def menu_bar(t):
     """The menu bar belongs to the active program."""
@@ -290,6 +333,7 @@ def old_faults(t):
     for want, k in ((left, 'left'), (full, 'up')) * 2: v.key('meta_l-' + k); v.click(w['x'] + 200, w['y'] + 15); g = geo(v.still('help')); bad += [(k, g, want)] if g != want else [] # one press on the title bar while the window glides
     t.eq('a press does not stop a window halfway to its new size', bad, []); v.key('meta_l-down'); w = v.still('help')
     v.key('f10', 'right', 'right', 'right', 'right', 'down', 'ret'); time.sleep(.6); a = look(); rows = v.texts(); time.sleep(.3); t.ok('a menu command shows its final picture at once', 'Date Modified' in rows and a == look(), rows) # reading the texts makes the program draw again
+    v.key('alt-f4'); v.gone('help'); start(v, '/apps/calculator', 'Calculator'); W, H = v.size; strip = lambda: box(v, W // 4, H - 80, W // 2, 76).tobytes(); v.press(':minimise', part='buttons'); v.move(100, 500); time.sleep(1.5); a = strip(); v.move(W // 2, H - 40); time.sleep(.6); v.move(100, 500); time.sleep(1); t.ok('a minimised window has its picture in the Dock at once', a == strip()) # the pointer makes the Dock draw itself again
 
 @group()
 def calculator(t):

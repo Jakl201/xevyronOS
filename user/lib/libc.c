@@ -141,6 +141,7 @@ char *strdup(const char *s) { size_t n = strlen(s) + 1; char *p = malloc(n); if 
 static char obuf[4096];
 static size_t olen;
 static int otty = -1;
+int out_mode = -1;
 int write_all(int fd, const void *d, size_t n) {
     for (const char *p = d; n;) {
         ssize_t r = write(fd, p, n);
@@ -165,7 +166,7 @@ void puts_n(const char *s, size_t n) {
         obuf[olen++] = s[i];
         nl |= s[i] == '\n';
     }
-    if (nl && otty) flush_();
+    if (out_mode < 0 ? nl && otty : out_mode == 2 || (out_mode == 1 && nl)) flush_();
     mutex_unlock(&oput);
 }
 void putch(char c) { puts_n(&c, 1); }

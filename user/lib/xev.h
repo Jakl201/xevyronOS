@@ -6,7 +6,7 @@
 #define XEV_H
 #include <xevyron/abi.h>
 #include <xevyron/string.h>
-#define XEV_VERSION_NUMBER 17                               /* 0.17: 1000 for each whole, 1 for each step behind the point. build.py compares it with XEV_VERSION */
+#define XEV_VERSION_NUMBER 18                               /* 0.18: 1000 for each whole, 1 for each step behind the point. build.py compares it with XEV_VERSION */
 
 /* ---- raw system calls ---- */
 #ifdef XEV_MODEL /* the program runs on the computer it was compiled on, and the tests play the kernel: tools/hwmodel/program.c */
@@ -142,6 +142,7 @@ int  fdprintf(int fd, const char *fmt, ...) PRINTF(2, 3);
 void putch(char c);
 void puts_n(const char *s, size_t n);
 void flush(void);
+extern int out_mode;                                        /* when that happens by itself: -1 after each line if it is a terminal, else as for setvbuf() */
 void die(const char *fmt, ...) PRINTF(1, 2) NORETURN;       /* message to stderr, exit 1 */
 char *strerror(int e);                                       /* accepts either sign */
 const char *error_text(int e);                               /* the same as a sentence, for windows */

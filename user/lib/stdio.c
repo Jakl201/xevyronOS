@@ -215,6 +215,7 @@ int setvbuf(FILE *f, char *b, int mode, size_t n) {
     fflush(f);
     flockfile(f);
     f->mode = (u8)mode;
+    if (f->fd == 1) out_mode = mode;
     if (b && n && f->fd != 1 && f->pos == f->len) { if (f->own) free(f->buf); f->buf = b; f->cap = (int)n; f->own = false; f->pos = f->len = 0; }
     funlockfile(f);
     return 0;
@@ -261,7 +262,7 @@ static size_t take_many(void *p, size_t want, FILE *f) {
 size_t fread(void *p, size_t size, size_t n, FILE *f) { if (!size || !n) return 0; LOCKED(f, size_t, take_many(p, size * n, f) / size); }
 static bool put_out(FILE *f, const char *s, size_t n) {
     if (!f->write) { f->error = true; fail(EBADF); return false; }
-    if (f->fd == 1) { puts_n(s, n); if (f->mode == _IONBF) flush(); return true; }
+    if (f->fd == 1) { puts_n(s, n); return true; }
     if (!f->writing) { empty(f); f->pos = f->len = 0; f->nback = 0; f->writing = true; }
     if (f->mode == _IONBF || n >= BUFSIZ) { int r = empty(f); f->writing = true; if (!r && (r = io_write(f, s, n))) fail(r); if (r) f->error = true; return !r; }
     if (!ready(f)) return false;

@@ -16,7 +16,9 @@ enum { E_L = 1, E_R = 2, E_T = 4, E_B = 8 };
 
 /* ---- helpers ---- */
 static void drop(struct canvas *c) { if (c->px) munmap(c->px, (size_t)c->w * (size_t)c->h * 4); c->px = NULL; }
-static struct win *by_id(int id) { for (int i = 0; i < nz; i++) if (z[i]->id == id) return z[i]; return widget_by_id(id); }
+static struct win *pops[32];            /* menus and hints of programs that draw everything themselves; the latest is the topmost */
+static int npops;
+static struct win *by_id(int id) { for (int i = 0; i < nz; i++) if (z[i]->id == id) return z[i]; for (int i = 0; i < npops; i++) if (pops[i]->id == id) return pops[i]; return widget_by_id(id); }
 bool win_visible(const struct win *w) { return w->shown && !w->minimized && !w->hidden; }
 static struct win *top_visible(void) { for (int i = nz - 1; i >= 0; i--) if (win_visible(z[i])) return z[i]; return NULL; }
 void to_client(struct win *w, int type, int a, int b, int c, int d, int e, int f) {
@@ -90,6 +92,7 @@ static void lights_set(struct win *w, int i) {
 /* ---- stacking and focus ---- */
 static void restack(void) {
     for (int i = 0; i < nz; i++) z[i]->l.z = z[i]->full && z[i] == focus ? Z_BAR + 1 : Z_WIN + i * 2; /* above the menu bar and the Dock, below panels and messages */
+    for (int i = 0; i < npops; i++) pops[i]->l.z = pops[i]->parent->l.z + 1;
     layer_sort();
 }
 static void raise(struct win *w) {
@@ -205,6 +208,7 @@ void windows_refit(void) { /* after a change of the resolution */
 
 /* ---- coming and going ---- */
 static void hide_layer(struct layer *l) { layer_show(l, false); }
+static void into_dock(struct layer *l) { layer_show(l, false); dock_arrived(); }
 void win_minimize(struct win *w) {
     if (!win_visible(w)) return;
     struct rect r = w->l.r;
@@ -212,7 +216,7 @@ void win_minimize(struct win *w) {
     w->minimized = true; /* the dock makes room first, then it knows the destination */
     dock_layout();
     struct rect slot = dock_slot(w);
-    layer_fx(&w->l, FX_GENIE, 380, FR(r), FR(slot), 1, 0, hide_layer);
+    layer_fx(&w->l, FX_GENIE, 380, FR(r), FR(slot), 1, 0, into_dock);
     canvas_free(&w->thumb);
     if (w->l.fx.pic.px) {
         int m = w->l.fx.margin;
@@ -232,7 +236,18 @@ static void let_go(struct win *w) { /* nothing points to it any more */
     if (grab == &w->l) grab = NULL;
     if (click.l == &w->l) click.l = NULL;
 }
+static void popup_destroy(int i) {
+    struct win *w = pops[i];
+    memmove(pops + i, pops + i + 1, (size_t)(--npops - i) * sizeof *pops);
+    let_go(w);
+    layer_show(&w->l, false);
+    drop(&w->buf);
+    drop(&w->next);
+    win_free(&w->l);
+    hit_dirty = true;
+}
 static void win_destroy(struct win *w) {
+    for (int k = npops - 1; k >= 0; k--) if (pops[k]->parent == w) popup_destroy(k);
     int i = 0;
     while (z[i] != w) i++;
     memmove(z + i, z + i + 1, (size_t)(--nz - i) * sizeof *z);
@@ -286,6 +301,56 @@ void app_show(const char *icon) {
 }
 void app_quit_all(const char *icon) { for (int i = nz - 1; i >= 0; i--) if (!strcmp(z[i]->icon, icon)) win_close(z[i]); }
 
+/* ---- popups ---- */
+static bool popup_hit(struct layer *l, int x, int y) { /* a shadow that the program has drawn around its menu is not part of it */
+    struct win *w = (struct win *)l;
+    return x >= 0 && y >= 0 && x < w->buf.w && y < w->buf.h && w->buf.px[y * w->buf.stride + x] >> 31;
+}
+static void popup_mouse(struct layer *l, int kind, int x, int y, int btn, int wheel, int clicks) {
+    struct win *w = (struct win *)l;
+    if (kind == MOUSE_DOWN && focus != w->parent) win_focus(w->parent);
+    to_client(w, GUI_MOUSE, kind, x, y, btn | mods << 8, wheel, clicks);
+    if (kind != MOUSE_LEAVE) cursor_set(w->cursor);
+}
+static void popup_create(const struct msg *m) {
+    struct win *p = by_id(m->d[6]), *w;
+    if (p && p->parent) p = p->parent;
+    if (!p || p->tile || p->pid != m->pid || npops == (int)ARRAY_LEN(pops) || !(w = calloc(1, sizeof *w))) { struct msg no = {.type = GUI_CREATED}; port_send(m->d[0], &no); return; } /* number 0: it is waiting for an answer */
+    w->id = next_id++;
+    w->pid = m->pid;
+    w->port = m->d[0];
+    w->flags = WIN_FIXED | WIN_POPUP;
+    w->parent = p;
+    w->want = R(m->d[4], m->d[5], m->d[1], m->d[2]);
+    w->l = (struct layer){.r = r_move(w->want, p->l.r.x, p->l.r.y), .px = &w->buf, .z = p->l.z + 1, .hit = popup_hit, .mouse = popup_mouse};
+    pops[npops++] = w;
+    layer_add(&w->l);
+    to_client(w, GUI_CREATED, w->want.w, w->want.h, 0, 0, 0, 0);
+}
+static void popups_follow(void) { /* they move, hide and appear with their parents */
+    for (int i = 0; i < npops; i++) {
+        struct win *w = pops[i], *p = w->parent;
+        struct rect r = R(p->l.r.x + w->want.x, p->l.r.y + w->want.y, w->buf.w, w->buf.h);
+        if (!w->shown) continue;
+        if (!r_eq(r, w->l.r)) { layer_damage(&w->l); w->l.r = r; layer_damage(&w->l); hit_dirty = true; }
+        layer_show(&w->l, win_visible(p) && !p->l.fx.kind);
+    }
+}
+static void popup_present(struct win *w, struct rect r) {
+    if (w->next.px) {
+        if (w->shown) layer_damage(&w->l);
+        drop(&w->buf);
+        w->buf = w->next;
+        w->next.px = NULL;
+        w->shown = hit_dirty = true;
+        w->l.r.w = w->buf.w; w->l.r.h = w->buf.h;
+        r = R(0, 0, w->buf.w, w->buf.h);
+    }
+    if (!w->buf.px) return;
+    popups_follow();
+    if (w->l.on) damage(r_and(r_move(r, w->l.r.x, w->l.r.y), w->l.r), w->l.z);
+}
+
 /* ---- requests from clients ---- */
 static void win_mouse(struct layer *l, int kind, int x, int y, int btn, int wheel, int clicks);
 static void drag_window(struct win *w);
@@ -333,6 +398,7 @@ void widget_window_free(struct win *w) {
 }
 void widget_mouse(struct win *w, int kind, int x, int y, int btn, int wheel, int clicks) { to_client(w, GUI_MOUSE, kind, x, y, btn | mods << 8, wheel, clicks); }
 static void present(struct win *w, struct rect r) {
+    if (w->parent) { popup_present(w, r); return; }
     if (!w->buf.px && !w->next.px) return;
     if (w->next.px) {
         drop(&w->buf);
@@ -426,9 +492,16 @@ void client(struct msg *m) {
     u32 denied = m->type >> 24;
     m->type &= 0xFFFFFF;
     if (forbidden((int)m->type, denied)) return;
-    if (login_only && m->type != GUI_READ && m->type != GUI_FRAMES && m->type != GUI_LIST) return; /* nobody is logged in: no windows */
+    if (login_only && m->type != GUI_READ && m->type != GUI_FRAMES && m->type != GUI_LIST && m->type != GUI_SCREEN) return; /* nobody is logged in: no windows */
     switch (m->type) { /* these need no window */
-    case GUI_CREATE: if (!widget_create(m)) create(m); return;
+    case GUI_CREATE: if (m->d[3] & WIN_POPUP) popup_create(m); else if (!widget_create(m)) create(m); return;
+    case GUI_SCREEN: {
+        struct msg r = {.type = GUI_SCREEN};
+        struct rect a = work_area();
+        r.d[0] = scr.w; r.d[1] = scr.h; r.d[2] = a.x; r.d[3] = a.y; r.d[4] = a.w; r.d[5] = a.h;
+        port_send(m->d[0], &r);
+        return;
+    }
     case GUI_NOTIFY: notification(m); return;
     case GUI_RELOAD: reload(); return;
     case GUI_LIST: list(m->d[0]); return;
@@ -462,6 +535,7 @@ void client(struct msg *m) {
     struct win *w = by_id(m->d[0]);
     if (!w || w->pid != m->pid) return;
     if (w->tile && m->type != GUI_TITLE && m->type != GUI_BUFFER && m->type != GUI_GLASS && m->type != GUI_PRESENT && m->type != GUI_DESTROY && m->type != GUI_CURSOR && m->type != GUI_OPEN) return;
+    if (w->parent && m->type != GUI_BUFFER && m->type != GUI_PRESENT && m->type != GUI_DESTROY && m->type != GUI_CURSOR && m->type != GUI_PLACE) return;
     switch (m->type) {
     case GUI_OPEN: m->s[55] = 0; if (w->tile) widget_launch(w, m->s[4] ? m->s + 4 : NULL); break;
     case GUI_TITLE: case GUI_ICON:
@@ -487,7 +561,11 @@ void client(struct msg *m) {
         break;
     }
     case GUI_PRESENT: present(w, R(m->d[1], m->d[2], m->d[3], m->d[4])); break;
-    case GUI_DESTROY: if (!w->tile) win_destroy(w); break; /* a widget goes with its process */
+    case GUI_DESTROY:
+        if (w->parent) { int i = 0; while (pops[i] != w) i++; popup_destroy(i); }
+        else if (!w->tile) win_destroy(w); /* a widget goes with its process */
+        break;
+    case GUI_PLACE: if (w->parent) { w->want.x = m->d[1]; w->want.y = m->d[2]; if (!w->next.px) popups_follow(); } break; /* with a new picture on its way, both change together */
     case GUI_CLOSE: w->kill_at = 0; break;
     case GUI_CURSOR: w->cursor = CLAMP(m->d[1], 0, CUR_NONE); if (hot == &w->l && !drag.w) cursor_set(w->cursor); break;
     case GUI_LIGHTS: w->lx = CLAMP(m->d[1], 10, 200); w->ly = CLAMP(m->d[2], 10, 100); damage(w->l.r, w->l.z); break;
@@ -497,6 +575,8 @@ void client(struct msg *m) {
         else if (m->d[1] == ZOOM_FULL) { if (w == focus && win_visible(w)) win_full(w, true); } /* nobody takes the screen from another one */
         else if (m->d[1] == ZOOM_BACK) win_full(w, false);
         else if (m->d[1] == ZOOM_WATCHED && w == focus && win_visible(w)) last_input = clock_ms();
+        else if (m->d[1] == ZOOM_MINIMIZE) win_minimize(w);
+        else if (m->d[1] == ZOOM_RAISE && (!focus || focus->pid == w->pid)) win_focus(w);
         break;
     case GUI_SIZE: {
         struct rect a = work_area(), r = target(w);
@@ -834,6 +914,17 @@ int windows_tick(void) {
             w->kill_at = now + 3000;
             toast("Program closed", t);
         } else wait = MIN(wait, (int)(w->kill_at - now));
+    }
+    popups_follow();
+    static struct rect work, all;
+    struct rect a = work_area(), s = R(0, 0, scr.w, scr.h);
+    bool other = !r_eq(a, work) || !r_eq(s, all);
+    work = a; all = s;
+    for (int i = 0; i < nz; i++) if (z[i]->flags & WIN_TOLD && z[i]->shown) {
+        struct win *w = z[i];
+        int t[3] = {w->l.r.x, w->l.r.y, (w->minimized || w->hidden ? WS_MIN : 0) | (w->maximized ? WS_MAX : 0) | (w->snapped ? WS_SNAP : 0) | (w->full ? WS_FULL : 0)};
+        if (other) to_client(w, GUI_SCREEN, 0, 0, 0, 0, 0, 0);
+        if (memcmp(t, w->told, sizeof t)) { memcpy(w->told, t, sizeof t); to_client(w, GUI_MOVED, t[0], t[1], t[2], 0, 0, 0); }
     }
     return wait;
 }

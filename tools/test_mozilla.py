@@ -79,13 +79,19 @@ if os.path.exists(mozilla.HOME + mozilla.Nss.places[False] + '/bin/ssl_gtest.elf
 FIREFOX = mozilla.HOME + '/large/dist/firefox'
 CHECKS = 'visits loop wasm worker crypto database texts svg png jpeg webp frame animation sound kinds film fetch'.split() # in tools/firefox.html
 if os.path.exists(FIREFOX + '/omni.ja'):
+    def with_firefox(name, files):
+        """A system with Firefox in the folder of the user, and files for the user"""
+        img = own_image(name, ({},), mb=1024); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off)
+        for r, _, names in os.walk(FIREFOX):
+            for n in names: fs.write('users/user/firefox/' + os.path.relpath(os.path.join(r, n), FIREFOX).replace('\\', '/'), open(os.path.join(r, n), 'rb').read())
+        for n, data in files.items(): fs.write('users/user/' + n, data)
+        fs.close(); f.close(); return img
+    beside = lambda n: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), n), 'rb').read()
+    PREFS = b'user_pref("browser.dom.window.dump.enabled", true);\n'
     @group(200)
     def firefox(t):
         """Firefox without a window, in a machine that reaches nobody: what it says about itself, a picture of a page, and a page that checks scripts, workers, databases, pictures, sounds and films from inside, in a second start with the same profile"""
-        img = own_image('firefox', ({},), mb=1024); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off)
-        for r, _, names in os.walk(FIREFOX):
-            for n in names: fs.write('users/user/firefox/' + os.path.relpath(os.path.join(r, n), FIREFOX).replace('\\', '/'), open(os.path.join(r, n), 'rb').read())
-        fs.write('users/user/page.html', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'firefox.html'), 'rb').read()); fs.write('users/user/p/user.js', b'user_pref("browser.dom.window.dump.enabled", true);\n'); fs.close(); f.close()
+        img = with_firefox('firefox', {'page.html': beside('firefox.html'), 'p/user.js': PREFS})
         v = t.vm(image=img, cmdline='nogui', snapshot=False, mem=4096, smp=4, alone=True); sh = lambda c, s=40: v.sh(c, s); sh('chmod 755 /home/firefox/firefox; cd /home/firefox')
         out = sh('./firefox --version; echo =$?'); t.eq('it says what it is', out, 'Mozilla Firefox %s\n=0\n' % mozilla.VERSION['release'])
         out = sh('./firefox --help; echo =$?'); t.ok('it lists its options', all(o in out for o in ('--full-version', '--safe-mode', '--headless', '--screenshot')) and '=0' in out, out[-1500:])
@@ -100,3 +106,39 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         out = sh('ps'); t.ok('its other processes end with the first one', not re.search(r'(?m) firefox$', out), out); t.ok('nothing has crashed', b'segfault' not in v.log, v.log[-3000:].decode(errors='replace')); sh('sync'); v.close()
         f, off, _ = novafs.open_image(img, 'rb'); fs = novafs.NovaFS(f, off); at = fs.find('users/user/shot.png'); shot = TMP + '/firefox.png'; open(shot, 'wb').write(fs.read(at) if at else b''); f.close(); discard(img)
         if t.ok('the picture is there', at): p = picture(shot); t.eq('its size', p.size, (400, 500)); t.eq('its colors', [p.getpixel(x) for x in ((50, 50), (150, 50), (75, 125), (225, 125), (350, 50))], [(255, 0, 0), (0, 0, 255), (0, 170, 0), (255, 255, 0), (255, 255, 255)]); dark = sum(max(p.getpixel((x, y))) < 90 for x in range(0, 390) for y in range(160, 230)); t.ok('there is a heading', 800 < dark < 9000, dark)
+    @group(200)
+    def firefox_windows(t):
+        """Firefox in the desktop, operated the way a person does it: the page tools/firefox-window.html says what arrives"""
+        img = with_firefox('firefox_windows', {'page.html': beside('firefox-window.html'), 'p/user.js': PREFS, 'note.txt': b'from a file'}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True)
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); w = v.window('Input', timeout=40); X, Y = w['x'], w['y'] + 85
+        said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); seen = [0]
+        def says(what, *want, timeout=8):
+            """Wait until the page has said all of this, in this order, since the last time."""
+            def got():
+                at = seen[0]; now = said()
+                for x in want:
+                    at = next((i + 1 for i in range(at, len(now)) if re.fullmatch(x, now[i])), 0)
+                    if not at: return False
+                seen[0] = at; return True
+            return t.ok(what, wait(got, timeout), 'wanted %r, since then: %r' % (want, said()[seen[0]:][-25:]))
+        look = lambda x, y, W, H: picture(v.shot(os.path.join(TMP, 'firefox-look-%d.png' % v.p.pid))).crop((x, y, x + W, y + H)); colors = lambda *a: len(look(*a).getcolors(1 << 20))
+        says('the page is there', r'ready 1280x\d+', timeout=20); t.ok('the window has the focus', 'focused' in w['state'], w)
+        v.click(X + 100, Y + 70); says('a click arrives where it was made', 'mousedown 0 1 100,70', 'mouseup 0 0 100,70'); t.becomes('what lies under the pointer changes', lambda: look(X + 40, Y + 40, 1, 1).getpixel((0, 0)), (51, 204, 51)); v.click(X + 100, Y + 72, n=2); says('a double click', 'dblclick 0 0 100,72')
+        v.click(X + 400, Y + 35); v.type('Red (7) fox'); says('typing', 'key R KeyR S', r'key \( Digit9 S', r'value Red \(7\) fox'); v.key('ctrl-a', 'ctrl-c'); t.becomes('copying reaches the other programs', lambda: v.sh('cat /tmp/.clipboard'), 'Red (7) fox')
+        v.sh("echo -n 'Grüße' > /tmp/.clipboard"); v.key('ctrl-a', 'ctrl-v'); says('pasting what another program has copied', 'value Grüße')
+        v.click(X + 330, Y + 95); time.sleep(.6); t.eq('a list opens in a window of its own, which is no window of the user', len(v.windows()), 1); v.key('down', 'ret'); says('choosing from a list', 'value two')
+        before = colors(X + 640, Y + 330, 60, 180); v.click(X + 600, Y + 300, b='right'); says('the right button', 'contextmenu 2 .*'); t.ok('its menu', wait(lambda: colors(X + 640, Y + 330, 60, 180) > before + 20)); v.key('esc'); t.ok('Escape closes it', wait(lambda: colors(X + 640, Y + 330, 60, 180) == before))
+        v.move(X + 40, Y + 150); v.move(X + 42, Y + 151); t.ok('a hint after a moment', wait(lambda: colors(X + 45, Y + 170, 120, 22) > 10, 4))
+        def pull(*to, end=True):
+            v.move(X + 60, Y + 230); v.button(True)
+            for p in ((70, 233), (90, 233), (200, 233)) + to: v.move(X + p[0], Y + p[1], .06)
+            if end: v.button(False)
+        pull((400, 230)); says('dragging inside of the page', 'drop cargo', 'dragend (copy|move)'); pull((400, 230), end=False); v.key('esc'); says('Escape ends it without a drop', 'dragend none'); v.button(False)
+        v.click(X + 60, Y + 315); v.press('Home', timeout=8); time.sleep(.5); v.press('note.txt', n=2); says('choosing a file', 'file note.txt from a file'); v.click(X + 60, Y + 317); v.sees('Cancel'); v.key('esc'); says('choosing none', 'no file')
+        v.move(X + 700, Y + 300); v.wheel(False, 3); says('the wheel', r'scroll [1-9]\d*'); v.click(X + 700, Y + 300); v.key('ctrl-home'); says('and back', 'scroll 0')
+        v.key('ctrl-s'); v.sees('Save', timeout=8); time.sleep(.6); v.key('ret'); t.ok('saving the page', wait(lambda: 'drop here' in v.sh('cat /home/Downloads/Input.htm*'), 10), v.sh('ls /home/Downloads'))
+        v.window('Input'); v.key('meta_l-up'); says('a larger window', r'size 14\d\dx\d+'); v.key('meta_l-down'); says('and its old size', r'size 1280x\d+'); t.eq('it is where it was', [v.still('Input')[k] for k in 'xywh'], [w[k] for k in 'xywh'])
+        v.press(':minimise', part='buttons'); says('out of sight', 'blur'); time.sleep(1); v.dock('Input*'); says('and back from the Dock', 'focus')
+        v.key('ctrl-t'); tiles = X + 380, Y + 340, 720, 90; t.ok('a new tab with its page', wait(lambda: colors(*tiles) > 100, 20), colors(*tiles)); time.sleep(.5); v.drag(X + 190, Y - 62, X + 340, Y + 503, steps=14, pause=.06); wait(lambda: len(v.windows()) == 2, 10); t.eq('a tab pulled out of the window gets its own', len(v.windows()), 2)
+        v.key('ctrl-l'); v.type('about:preferences\n'); t.ok('the settings', v.window('Settings', timeout=15)); t.shot(v, 'firefox-window'); v.key('ctrl-w'); t.ok('closing its only tab closes a window', v.gone('Settings')); says('the first window is active again', 'focus')
+        v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', v.sh('ls /var/crash/1000 2> /dev/null'), ''); v.close(); discard(img)

@@ -39,14 +39,20 @@ enum gui_msg {
     GUI_COMMAND,            /* d: win, kind, hash of menu and entry; hash 0 = the popup was dismissed */
     GUI_DROP,               /* d: win, last << 8; s + 8: next 48 bytes of the dropped paths; the pointer position precedes it */
     GUI_WINDOW,             /* d: id, pid, x, y, w, h, WS_* state; title from s + 28 */
+    /* for programs that draw everything themselves, see <xevyron/window.h> */
+    GUI_PLACE,              /* client -> server, d: win, x, y: a popup moves to this place inside its parent */
+    GUI_MOVED,              /* server -> client, d: win, x, y on the screen, WS_* state: to windows with WIN_TOLD, after each change */
+    GUI_SCREEN,             /* d: reply port; the answer has d: width, height, work area as x, y, w, h. Also sent to windows with WIN_TOLD when it changes, without anything */
 };
 enum { MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, MOUSE_WHEEL, MOUSE_LEAVE };
 enum { CUR_ARROW, CUR_TEXT, CUR_HAND, CUR_H, CUR_V, CUR_NWSE, CUR_NESW, CUR_MOVE, CUR_CROSS, CUR_NONE }; /* CUR_NONE: for games, as long as the pointer is over their picture */
 enum { WS_FOCUS = 1, WS_MIN = 2, WS_MAX = 4, WS_SNAP = 8, WS_MOVES = 16, WS_FULL = 32 }; /* WS_MOVES: on its way to the place and size that are listed */
-enum { ZOOM_TOGGLE, ZOOM_FULL, ZOOM_BACK, ZOOM_WATCHED }; /* between the size of the user and the work area; the whole screen, and back; nobody touches anything because somebody watches */
+enum { ZOOM_TOGGLE, ZOOM_FULL, ZOOM_BACK, ZOOM_WATCHED, ZOOM_MINIMIZE, ZOOM_RAISE }; /* between the size of the user and the work area; the whole screen, and back; nobody touches anything because somebody watches; into the Dock; to the front, if the active window is of the same program or there is none */
 #define WIN_FIXED 1         /* not resizable */
 #define WIN_KEYS 4          /* a game: Ctrl+Space, F10 and Ctrl+Alt+... go to the window and not to the desktop */
 #define WIN_WIDGET 2        /* a widget: lies on the desktop. Only for programs that the desktop has started as one, see widget_run() */
+#define WIN_POPUP 8         /* a menu or a hint of the window d[6]: no frame, no shadow, no focus. d[4], d[5] are its place inside that window instead of a smallest size */
+#define WIN_TOLD 16         /* gets GUI_MOVED and GUI_SCREEN */
 
 #define READ_FILE "/tmp/.window"     /* made by the program that asks, which may belong to another user */
 void read_answer(const char *text, size_t n);
@@ -122,7 +128,9 @@ int  ui_text(struct ui *u, int font, struct rect r, const char *s, u32 col, bool
 /* Modal sheets. ui_dialog returns -1 while open, otherwise the button index; buttons[0] is the default one. */
 int  ui_dialog(struct ui *u, const char *icon, const char *title, const char *text, const char *const *buttons, int n);
 int  ui_prompt(struct ui *u, const char *title, char *buf, size_t cap, const char *const *ok_cancel, bool first);
-int  ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, bool save); /* -1 open, 0 cancelled, 1 accepted */
+enum { FILE_OPEN, FILE_SAVE, FILE_FOLDER, FILE_SAVE_NEW };          /* SAVE_NEW asks before it replaces any file, SAVE not for the one in path */
+int  ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int kind); /* -1 open, 0 cancelled, 1 accepted */
+void ui_sheet_plain(bool on);                                       /* sheets without a frame of their own, for a window that holds nothing else */
 struct rect ui_sheet(struct ui *u, int w, int h);            /* an own sheet: call in every frame while it is open, draw into the result, */
 void ui_sheet_end(struct ui *u, bool done);                  /* and end it with this */
 bool sheet_open(struct ui *u);                               /* used by gui.c: input is withheld from the window below */

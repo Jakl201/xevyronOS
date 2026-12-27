@@ -7,7 +7,7 @@
 - [ ] Fuzz network packets and damaged NovaFS images. Only system calls, program files and partition tables are fuzzed today.
 - [ ] Move the test programs `fuzz`, `fsstress`, `hang` and `utest` out of the normal image
 - [ ] Keep the order and places of the windows when the desktop restarts (applications reconnect, positions are not remembered)
-- [ ] Finder: leave out programs in `/apps` that are not meant to be opened by hand
+- [ ] Finder: leave out programs in `/apps` that are not meant to be opened by hand, such as `choose`
 - [ ] Shell: `read`, `if`, `for`
 - [ ] Keep the registers of AVX (XSAVE), so that programs may use it
 - [ ] Time to live, type of service and multicast for sockets
@@ -68,7 +68,7 @@
 - Time zones: no database of places; `TZ=Europe/Berlin` counts as UTC.
 - Freedoom: keyboard only, no mouse. Phase 1 is included; other WAD files can be opened, but only a map of its own was tested. No game over the network.
 - Packages are not compressed and not signed.
-- VLC, GIMP and Firefox do not run, see [docs/PORTING.md](docs/PORTING.md). Of Firefox there are the engine for scripts, SpiderMonkey, the layer NSPR and NSS; they have to be built from Mozilla's source. Firefox itself loads pages and draws them into a picture (`--screenshot`), but it has no windows yet and cannot be used as a browser. It has no sound, no H.264, no WebGL, no printing, no sandbox, and its typefaces have no serifs, no emoji and only Latin letters and symbols; Greek, Cyrillic, Arabic and Chinese appear as boxes. In QEMU many small writes to a drive cost much time in the kernel, because each command asks the controller some ten times; Firefox shows this at its first start. SpiderMonkey uses no AVX. NSPR has no `PR_LoadLibrary`, no `PR_SuspendAll`, no IPv6 and no options for the time to live, the type of service, multicast and the size of segments.
+- VLC and GIMP do not run, see [docs/PORTING.md](docs/PORTING.md). Firefox, SpiderMonkey, NSPR and NSS have to be built from Mozilla's source; they are not in the system and in no package. Firefox opens windows and shows the web. It has no sound, no H.264, no WebGL, no calls (WebRTC), no printing, no dialog for colors, no dragging to or from other programs, and **no sandbox**: a page that breaks into one of its processes has the rights of the user. Its dialog for files shows all kinds of files and takes one at a time. Its typefaces have no serifs, no emoji and only Latin letters and symbols; Greek, Cyrillic, Arabic and Chinese appear as boxes. The menu bar shows the title of its window as the name of the program, and the Dock a symbol for a file. In QEMU many small writes to a drive cost much time in the kernel, because each command asks the controller some ten times; Firefox shows this at its first start. SpiderMonkey uses no AVX. NSPR has no `PR_LoadLibrary`, no `PR_SuspendAll`, no IPv6 and no options for the time to live, the type of service, multicast and the size of segments.
 - Large programs on sticks are read as a whole at the start; only those on the drive and in `/tmp` are shown page by page.
 
 **Tests**

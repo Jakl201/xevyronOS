@@ -306,6 +306,10 @@ There are no picture files in the system. Text, symbols, icons and wallpapers ar
 
 Applications use an immediate-mode toolkit (`user/lib/gui.h`): each frame, the program states which controls exist, and the toolkit reports clicks as return values. Menus work the same way. `ui_command(u, "Copy", "Ctrl+C", 0)` adds an entry to the menu bar, handles the shortcut and returns true when either was used. The desktop gets the list as text and shows it while the window is active, so a menu can never show an entry that does nothing.
 
+### Windows without the toolkit
+
+`<xevyron/window.h>` (`user/lib/window.c`) speaks to the desktop with the same messages and leaves everything inside the window to the program. One thread waits for the messages and puts them into a queue, and a pipe tells the program that there is something, so it can wait for the window and for other things with one `poll`. A popup (`WIN_POPUP`) is a layer that belongs to a window: it has no frame, never gets the focus, moves with its window and goes with it. Presses on parts that can be seen through go to what lies below.
+
 ### Reading the screen
 
 `windows -l` prints every text and control of the active window with its position, `windows -l 0` those of menu bar, Dock, widgets and panels. The toolkit writes this list while it draws. The tests find their buttons this way, and a screen reader could be built on it.
@@ -332,6 +336,7 @@ The player Cinema uses this as its clock. One thread reads the file into two que
 - **Crash tests** kill the virtual machine while it is writing, then check the disk from outside and after restarting.
 - **Memory and local sockets** (`mapping`, `usb_mapping`): one program from two compilers, on NovaFS, in `/tmp` and on four kinds of USB sticks; several threads that change the protection of memory while others read it; a power cut and a stick that is pulled out while files are in memory; sockets that contain each other.
 - **Fuzz tests** make random system calls with hostile arguments and start damaged programs.
+- **Firefox** (`firefox`, `firefox_windows`), where it has been built: a page that checks itself from inside, and a page that says what arrives when mouse and keyboard are used.
 - **Old faults** (`old_faults`, kernel self-test `mouse`) are faults that were fixed once and that other tests would notice only by chance.
 - **Sound tests** record what the sound card plays and take it apart into frequencies.
 

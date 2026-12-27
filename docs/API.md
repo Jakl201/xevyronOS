@@ -8,6 +8,7 @@ Every program contains the same library. The headers in `/sys/sdk/include` are t
 | `<xev.h>` | The system itself: files, processes, threads, memory, settings, messages, sound, network |
 | `<gfx.h>` | Drawing: shapes, paths, text, pictures, glass |
 | `<gui.h>` | Windows, controls, menus, widgets, applications; includes the two above |
+| `<xevyron/window.h>` | Windows for programs that draw every pixel themselves; goes together with POSIX and C++ |
 | `<picture.h>` | Pictures in files: PNG, JPEG, BMP |
 | `<zlib.h>`, `<png.h>`, `<jpeglib.h>`, `<ft2build.h>` | Libraries of other projects: zlib 1.4, libpng 1.6.59, libjpeg-turbo 3.2.2, FreeType 2.15.0 |
 | `<code.h>` | A field for long texts and program code |
@@ -70,12 +71,47 @@ Coordinates are pixels from the upper left corner of the window. The window has 
 | Controls | `ui_button`, `ui_button2`, `ui_switch`, `ui_slider`, `ui_segmented`, `ui_tool` with `ui_capsule` |
 | Text | `ui_field`, `ui_search`, `ui_secret`, `ui_text` (wrapped), `ui_code` |
 | Lists | draw the lines yourself, `ui_click(u, r)` for each, `ui_scroll` at the end |
-| Questions | `ui_dialog`, `ui_prompt`, `ui_filedialog`, `ui_sheet`: call them in every frame while they are open |
+| Questions | `ui_dialog`, `ui_prompt`, `ui_filedialog` (a file to open or to save, or a folder), `ui_sheet`: call them in every frame while they are open |
 | Menus | `ui_menu`, `ui_command`, `ui_separator`, `ui_submenu`; `ui_popup_open` and `ui_popup` for a context menu |
 | Movement | `ui_anim` returns a value on its way to another one |
 | Files dropped on the window | `.on_drop` |
 
 A menu belongs to the menu bar at the top of the screen. Its commands work with their shortcut even when the menu is closed.
+
+## Windows for programs that draw themselves
+
+Games, emulators and ports from other systems have their own idea of buttons and menus and want a window, a picture and the input. `<xevyron/window.h>` gives them that. `<gui.h>` does not go together with `<unistd.h>`, this header does.
+
+```c
+#include <poll.h>
+#include <xevyron/window.h>
+
+int main(void) {
+    int fd = xw_connect(), w = 640, h = 400;
+    if (fd < 0) return 1;                                   /* there is no desktop */
+    int win = xw_create("Colors", "paint", &w, &h, 200, 100, 0);
+    struct xw_surface s = {0};
+    for (bool draw = true;;) {
+        if (draw && xw_surface(&s, win, w, h)) {
+            for (int i = 0; i < w * h; i++) s.px[i] = 0xFF000000 | (uint32_t)(i % w * 255 / w) << 16;
+            xw_titlebar(s.px, w, w, "Colors", true);
+            xw_present(win, 0, 0, w, h);
+        }
+        draw = false;
+        struct pollfd p = {fd, POLLIN, 0};
+        poll(&p, 1, -1);
+        for (struct xw_event e; xw_next(&e);) {
+            if (e.type == XW_CLOSE || e.type == XW_LOST) return 0;
+            if (e.type == XW_SIZE) { w = e.w; h = e.h; draw = true; }
+            if (e.type == XW_MOUSE && e.kind == XW_DOWN && e.y < XW_TITLE_H) xw_drag(win);
+        }
+    }
+}
+```
+
+The window appears with its first picture. The memory of the picture is shared with the desktop, so only `xw_present` says when it may be read. `xw_popup` makes menus and hints, `xw_clip_get` and `xw_clip_set` reach the clipboard. Every function may be called from every thread. There is no menu in the menu bar, and `windows -l` cannot tell what such a window shows.
+
+A program without the toolkit asks for a file with `/apps/choose [open|save|folder] [PATH] [TITLE]`. The answer is on its standard output, and its result is 0, or 1 if nothing was chosen.
 
 ## Drawing
 

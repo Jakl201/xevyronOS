@@ -105,6 +105,7 @@ void dock_layout(void) {
     struct rect r = R((scr.w - width) / 2, scr.h - HEIGHT - EDGE - ROOM, width, HEIGHT + EDGE + ROOM);
     if (!r_eq(dock.l.r, r)) panel_place(&dock, r); else dock.dirty = true;
 }
+void dock_arrived(void) { dock.dirty = true; }
 int dock_space(void) { return HEIGHT + EDGE; }
 void dock_reload(void) {
     int old = size;

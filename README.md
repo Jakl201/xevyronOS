@@ -132,7 +132,7 @@ An application is a folder, and to pass it on a single `.xvapp` file. A double-c
 
 Ready programs to download are in the release [Programs for Xevyron OS](https://github.com/Jakl201/xevyronOS/releases/tag/programs). Installed programs appear in the Finder under **Applications** and in the overview that opens with the Super key.
 
-VLC, GIMP and Firefox do not run on Xevyron OS. C++, Rust, films and encryption are ready for them, the engine for scripts of Firefox runs as a program for the Terminal, NSPR and NSS, the layers for the system and for encryption, pass their tests, and Firefox itself can load a page and save it as a picture, but has no window yet; GTK or Qt and about a hundred libraries are not. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
+VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; it opens its windows and shows the web, but without sound, many films and a sandbox, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
 
 ### Terminal
 

@@ -1,6 +1,6 @@
 # Bringing programs from other systems
 
-Many C and C++ programs without a window can be compiled as they are. Large ones such as VLC, GIMP and Firefox cannot run yet. The second half of this page lists what is missing for each of them and in which order it can be done.
+Many C and C++ programs without a window can be compiled as they are. Of the large ones Firefox opens its windows, but sound and much else are missing, and it is in no package; VLC and GIMP cannot run yet. The second half of this page lists what is missing for each of them and in which order it can be done.
 
 ## What is there
 
@@ -46,7 +46,7 @@ These things are different:
 
 These libraries of other projects are ready to use, with their usual headers: **zlib** 1.4, **libpng** 1.6.59, **libjpeg-turbo** 3.2.2 (the interface of libjpeg 6b, no TurboJPEG, no assembly) and **FreeType** 2.15.0 (TrueType, OpenType, Type 1, PCF and BDF; no WOFF2, no HarfBuzz). `-lz -lpng -ljpeg -lfreetype` may be said, but need not.
 
-A source file includes either `<xev.h>`, `<gui.h>` or the POSIX headers such as `<unistd.h>`, because some names mean slightly different things. Standard C goes with both. A program that needs both has one file for the window and others for the rest.
+A source file includes either `<xev.h>`, `<gui.h>` or the POSIX headers such as `<unistd.h>`, because some names mean slightly different things. Standard C goes with both. A program that needs both has one file for the window and others for the rest. A program that draws every pixel itself, as games and large ports do, takes `<xevyron/window.h>` instead of `<gui.h>`: it goes together with everything, also with C++, see [API.md](API.md#windows-for-programs-that-draw-themselves).
 
 ## Two compilers
 
@@ -152,7 +152,7 @@ FFmpeg has a large `configure` for Unix. It was run once on another computer; it
 
 ## VLC, GIMP and Firefox
 
-None of the three runs on Xevyron OS, and no part of them is included.
+VLC and GIMP do not run on Xevyron OS. Firefox does in part. Nothing of the three is included in the system.
 
 What they need, and whether it is there:
 
@@ -166,7 +166,7 @@ What they need, and whether it is there:
 | Code generated while running | no | no | for fast scripts | present, with the permission `code` |
 | Shared libraries or everything linked in | plugins | plug-ins are programs | large parts | only linked in |
 | Local sockets that pass descriptors | no | no | between its processes | present |
-| Toolkit | Qt, or none for the command line | GTK, GEGL, Cairo, Pango and about 20 more libraries | GTK on other Unix systems, or a new connection to the window system | missing |
+| Toolkit | Qt, or none for the command line | GTK, GEGL, Cairo, Pango and about 20 more libraries | a connection to the window system | Qt and GTK are missing; the connection for Firefox is there |
 | Decoders | FFmpeg and others | PNG, JPEG, TIFF and others | brings its own | FFmpeg for films and music, PNG, JPEG, BMP |
 | Encryption | for https | no | brings its own | present, for clients |
 | Several processor cores | useful | useful | nearly necessary | programs and threads use all of them |
@@ -191,8 +191,8 @@ The languages, the kernel, the engine for scripts, the layer over the system and
 
 1. **SpiderMonkey**, its engine for scripts, as a program for the Terminal – done in version 0.15, see [below](#spidermonkey).
 2. **NSPR**, the layer over the system – done in version 0.16, see [below](#nspr). **NSS**, the library for encryption and certificates – done in version 0.17, see [below](#nss).
-3. **The large library** is being worked on. It contains nearly everything else. Firefox loads it as a shared one; here it is linked in. With its own files beside it, it loads pages from the web and draws them, without a window, see [below](#the-large-library).
-4. **A connection to the window system**: windows, keys, mouse, clipboard, typefaces, sound. Firefox expects one for each system. Pictures would be drawn by the processor, because there is no 3D acceleration.
+3. **The large library**, which contains nearly everything else – done in version 0.18, see [below](#the-large-library). Firefox loads it as a shared one; here it is linked in.
+4. **A connection to the window system**: windows, keys, mouse, clipboard, typefaces and dialogs for files – done in version 0.18. Pictures are drawn by the processor, because there is no 3D acceleration. Sound is missing.
 5. **Larger volumes**, and several processes with permissions of their own.
 
 Projects of this size need a team for years; it has been done on other young systems with smaller browsers first.
@@ -261,13 +261,13 @@ NSS usually is a handful of shared libraries that load each other while the prog
 
 ### The large library
 
-**Firefox cannot be used as a browser yet, because it has no window.** Everything behind the window works: it starts with its helper processes, loads pages with `https`, runs their scripts and draws them. A picture of a page is what one can get out of it:
+**Firefox opens its windows and shows the web, but it is not a finished browser here.** Nothing is heard, many films do not play, letters of many writing systems are missing, and there is no sandbox around the processes that run the scripts of pages: a page that breaks into one of them has the rights of the user. So it is a program to try out, not one for passwords and accounts. It is not in the system and in no package, and it calls itself Nightly, as Mozilla's source does when it is not an official release. It also makes pictures of pages without a window:
 
 ```
 firefox --headless --screenshot /home/page.png --window-size 1100,800 https://de.wikipedia.org/wiki/Betriebssystem
 ```
 
-The state of 2026-12-26 with Firefox 153.9 ESR:
+The state of 2026-12-27 with Firefox 153.9 ESR:
 
 ```powershell
 python tools/mozilla_large.py describe
@@ -278,15 +278,15 @@ python tools/mozilla_large.py build
 python tools/mozilla_large.py pack
 ```
 
-`describe` reads Mozilla's descriptions with Mozilla's own reader and our answers to the questions of `configure`. `generate` runs the scripts that make sources: 748 descriptions of interfaces in XPIDL, 250 in IPDL, those in WebIDL, and some 450 other jobs. It needs the program `cbindgen`, which makes 46 headers for C++ from sources in Rust and is not in Mozilla's archive: `cargo install cbindgen --version 0.29.4 --locked`. `check` lets the compiler read every file without making anything, `rust` does the same with the packages in Rust. `build` compiles all of it and links it to `firefox/large/dist/bin/firefox` in the folder for build products; with `--only-link` it takes what is there. `pack` lets Mozilla's own packer put pages, scripts, settings and texts (English) into two files `omni.ja`, and makes `firefox/large/dist/firefox`: 16 files, 215 MB. This folder is what belongs on a computer; it is not part of the system and in no package. With one small page Firefox and its helpers use about 510 MB of memory; the checks also pass in a machine with 768 MB. Itself and a new profile take about 260 MB on the drive. `python tools/test.py firefox` tries it in the system: its options, a picture of a page, and `tools/firefox.html`, a page that checks scripts, WebAssembly, workers, databases, pictures, sounds and films from inside.
+`describe` reads Mozilla's descriptions with Mozilla's own reader and our answers to the questions of `configure`. `generate` runs the scripts that make sources: 748 descriptions of interfaces in XPIDL, 250 in IPDL, those in WebIDL, and some 450 other jobs. It needs the program `cbindgen`, which makes 46 headers for C++ from sources in Rust and is not in Mozilla's archive: `cargo install cbindgen --version 0.29.4 --locked`. `check` lets the compiler read every file without making anything, `rust` does the same with the packages in Rust. `build` compiles all of it and links it to `firefox/large/dist/bin/firefox` in the folder for build products; with `--only-link` it takes what is there. `pack` lets Mozilla's own packer put pages, scripts, settings and texts (English) into two files `omni.ja`, and makes `firefox/large/dist/firefox`: 16 files, 215 MB. This folder is what belongs on a computer; it is not part of the system and in no package. With one small page Firefox and its helpers use about 510 MB of memory; the checks also pass in a machine with 768 MB. Itself and a new profile take about 260 MB on the drive. `python tools/test.py firefox` tries it in the system: its options, a picture of a page, and `tools/firefox.html`, a page that checks scripts, WebAssembly, workers, databases, pictures, sounds and films from inside. `python tools/test.py firefox_windows` operates it in the desktop with mouse and keyboard.
 
 | | right | of | what stops the others |
 |---|---|---|---|
-| C, C++ and assembler | 2,954 | 2,954 | |
+| C, C++ and assembler | 2,956 | 2,956 | |
 | Packages in Rust | 566 | 566 | |
 | Names when linking | all | | none is missing, none is there twice |
 
-A file here is what the compiler gets at once, often 16 sources; the library itself is 2,754 files from 9,121 sources, the others are the program around it and the decoders. The first count, on the same day, was 1,932 of 2,734 files and 478 of 569 packages.
+A file here is what the compiler gets at once, often 16 sources; the library itself is 2,756 files from 9,130 sources, the others are the program around it and the decoders. The first count was 1,932 of 2,734 files and 478 of 569 packages.
 
 What the system does in its own way:
 
@@ -295,7 +295,14 @@ What the system does in its own way:
 - **HTTP/3** sends and receives one packet at a time and does not see marks for congestion (ECN), because sockets here do not have these options.
 - **Shaders** are not optimized while building: there is no 3D acceleration that would use them.
 - **The lock for several processes** (`CrossProcessMutex`) is left out, as on NetBSD and OpenBSD.
-- **The connection to the system**, `widget/xevyron`, has no windows yet. Firefox always runs as with `--headless`, and Mozilla's `widget/headless` does the work of a window, the clipboard and the sounds; the clipboard is then one of Firefox alone. Of its own it has the loop of the main thread, which sleeps in `poll` on a pipe; the look, with light or dark and the accent color from the settings of the user; and the answer that there is no graphics card. There are no dialogs for files and colors, no dragging and no printing.
+- **The connection to the system**, `widget/xevyron`, is written for this system: 2,600 lines (for comparison: Android 11,800, GTK 51,500). With `--headless` Mozilla's `widget/headless` does its work instead.
+  - *Windows* come from `<xevyron/window.h>`. WebRender draws with the processor into memory that the desktop reads too; only what has changed is drawn and shown. Firefox draws its own title bar and leaves room for the three buttons of the desktop. Menus, lists and hints are popups: they belong to their window and can stand out over its edge.
+  - *Keys* carry the letter of the layout that the user has chosen, also with AltGr and dead keys. A shortcut looks at the letter and not at the place of the key.
+  - *The clipboard* is the one of the system, for text. Formatted text stays inside Firefox, and pictures cannot be copied.
+  - *Dragging* works inside Firefox: in pages, tabs from one place to another and out of the window. Nothing can be dragged to other programs or from them.
+  - *Files* are chosen with `/apps/choose`, a program that asks with the usual dialog and writes the answer to its standard output. It shows all kinds of files and takes one at a time. It accepts nothing in its first half second, because a page could make the user click just there.
+  - *When the desktop ends*, all windows are gone, and Firefox ends too.
+  - There are no dialogs for colors and no printing.
 - **Typefaces.** The system has its own in a format that nobody else reads, so `tools/truefont.py` writes them as TrueType files, and Firefox brings these along in its folder `fonts`: Xevyron Sans in five weights and Xevyron Mono in two. It also looks in `/sys/fonts` and in the folder `fonts` of the profile. `gfxXevyronPlatform` and the list of typefaces that Android uses do the rest with FreeType, HarfBuzz and Skia from Mozilla's source, without hinting. There is no fontconfig: `serif`, `sans-serif` and all other general names mean Xevyron Sans, `monospace` means Xevyron Mono. There is no typeface with serifs, none for emoji and none for Arabic, Chinese and most other writing systems, except where a page brings one along. Italics are the upright letters, slanted.
 
 - **One program.** Firefox loads its large library, and that one loads the decoders of FFmpeg, by name. Here both are in the program: the start calls the library directly, and the decoders are one object whose names nobody else sees, which announces itself to NSPR as the two libraries that Firefox asks for. NSS and its list of certificate authorities are linked in as well. Left out are `clearkey` and OpenH264 (they need a process with a plugin), the models for artificial intelligence (`llama.cpp`) and the program `pingsender`.
@@ -306,12 +313,12 @@ What the system does in its own way:
 - **Is there a network?** On other systems a message says when a cable has been pulled out. Here Firefox looks with `getifaddrs` every three seconds.
 - **Films and sounds** are decoded in a process of their own, as elsewhere: VP8, VP9, AV1, Opus, Vorbis, AAC, MP3, FLAC and WAV. **H.264 is missing**, and with it many films on the web; elsewhere Firefox takes it from the FFmpeg of the system. Only VP8 has been played in a test so far, for the others Firefox says that it can. Sounds are computed, but **nothing is heard yet**: the way to `/dev/audio` is missing.
 - **Code for pages** is written first and made executable afterwards, also in the processes for pages, where Firefox usually wants both at once. OpenBSD has the same switch.
-- **Left out** are WebGL, WebRTC (calls in the browser), printing, updates, reports about crashes and its use, help for blind people, and the sandbox around the processes for pages.
+- **Left out** are WebGL, WebRTC (calls in the browser), printing, updates, Mozilla's experiments (Normandy), reports about crashes and its use, help for blind people, and the sandbox around the processes for pages.
 - **The first start with a new profile** keeps the drive busy for about half a minute in QEMU, because Firefox makes its databases with many small writes that it wants confirmed. After that it is quiet.
 
 What has to be done, in this order:
 
-1. **Windows in `widget/xevyron`**: drawing, keys, mouse, the clipboard of the system, dialogs for files and colors. For comparison: the connection for Android has 11,800 lines, the one for GTK 51,500.
-2. **Sound** through `/dev/audio`.
-3. **H.264**, from the FFmpeg that Cinema uses.
-4. **A place in the system**: a package with an icon, and rights for its processes.
+1. **Sound** through `/dev/audio`.
+2. **H.264**, from the FFmpeg that Cinema uses.
+3. **A place in the system**: a package with an icon and a name, and rights for its processes, which are a sandbox at the same time.
+4. **Smaller things**: a dialog for colors, several files at once and kinds of files in the dialog for files, dragging to and from other programs, printing.
