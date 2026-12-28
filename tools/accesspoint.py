@@ -112,9 +112,10 @@ class AccessPoint:
         if len(m) < 99 or m[0] not in (1, 2) or m[1] != 3 or m[4] != 2: return s.air.bad('a strange message about keys: %s' % m[:8].hex())
         n, = struct.unpack('>H', m[2:4]); info, _, replay = struct.unpack('>HHQ', m[5:17]); m = m[:n + 4]; nonce = m[17:49]; content = m[99:]
         if struct.unpack('>H', m[97:99])[0] != len(content): return s.air.bad('the length of a message about keys')
+        good = lambda ptk: hmac.compare_digest(hmac.new(ptk[:16], m[:81] + bytes(16) + m[97:], 'sha1').digest()[:16], m[81:97])
+        if s.phase == 0 and info == 0x30A and not sealed and s.tries > 1 and s.replay - s.tries < replay <= s.replay and good(s.ptk): return s.note('again') # the third message was repeated because the answer took long, and each one is answered
         if s.open != sealed: s.air.bad('a message about keys that is%s encrypted' % ('' if sealed else ' not'))
         if replay > s.replay or replay <= s.replay - s.tries: return s.note('old')
-        good = lambda ptk: hmac.compare_digest(hmac.new(ptk[:16], m[:81] + bytes(16) + m[97:], 'sha1').digest()[:16], m[81:97])
         if s.phase == 1 and info == 0x10A:
             a, b = sorted((s.bssid, s.sta)); c, d = sorted((s.nonce, nonce)); ptk = prf(s.pmk, b'Pairwise key expansion', a + b + c + d, 48)
             if not good(ptk): return s.note('wrong password')

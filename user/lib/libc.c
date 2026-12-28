@@ -59,7 +59,7 @@ NORETURN void xev_main(int argc, char **argv) {
 }
 NORETURN void _exit(int code) { SC(exit, code); for (;;) {} }
 void (*at_exit)(void); /* the standard library has more to do, when it is used */
-NORETURN void exit(int code) { if (at_exit) at_exit(); run_enders(); flush(); _exit(code); }
+NORETURN void exit(int code) { if (at_exit) at_exit(); run_enders(); flush(); if (out_lost == -ENOSPC) { fdprintf(2, "the output is not complete: %s\n", strerror(out_lost)); if (!code) code = 1; } _exit(code); }
 
 /* ---- threads ---- */
 void mutex_lock(struct mutex *m) {
@@ -141,7 +141,7 @@ char *strdup(const char *s) { size_t n = strlen(s) + 1; char *p = malloc(n); if 
 static char obuf[4096];
 static size_t olen;
 static int otty = -1;
-int out_mode = -1;
+int out_mode = -1, out_lost;
 int write_all(int fd, const void *d, size_t n) {
     for (const char *p = d; n;) {
         ssize_t r = write(fd, p, n);
@@ -154,7 +154,9 @@ static struct mutex oput;
 static void flush_(void) {
     size_t n = olen;
     olen = 0;
-    if (n && write_all(1, obuf, n) == -EPIPE) _exit(141); /* like SIGPIPE: the reader went away */
+    int e = n ? write_all(1, obuf, n) : 0;
+    if (e == -EPIPE) _exit(141); /* like SIGPIPE: the reader went away */
+    if (e) out_lost = e;
 }
 void flush(void) { mutex_lock(&oput); flush_(); mutex_unlock(&oput); }
 void puts_n(const char *s, size_t n) {

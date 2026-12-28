@@ -25,6 +25,13 @@ def kernel_hw(t): kernel_run(t, vm.default_accel())
 def kernel_tcg(t): kernel_run(t, 'tcg')
 
 @group()
+def full_drive(t):
+    """What does not fit is not passed over: programs say so and end with a mistake. When the drive in memory is full programs still start"""
+    v = t.vm(cmdline='nogui', mem=256); v.shell_ready(); line = 'x' * 180
+    v.sh('yes %s | head -n 300000 > /tmp/part' % line, 20); out = v.sh('cat /tmp/part /tmp/part /tmp/part /tmp/part > /tmp/much; echo "result $?"', 20); t.ok('a file that does not fit', 'the output is not complete: no space left' in out and 'result 1' in out, out[-400:])
+    out = v.sh('cat /bin/sh > /tmp/more; echo "result $?"'); t.ok('and the next one', 'no space left' in out and 'result 1' in out, out[-400:]); out = v.sh('rm /tmp/much; cat /bin/sh > /tmp/more; echo "result $?"; wc -c < /tmp/more; wc -c < /bin/sh').split(); t.ok('with space again everything is written', out[:2] == ['result', '0'] and out[2] == out[3], out)
+
+@group()
 def cores(t):
     """Several processor cores: all of them work, side by side, and the memory of a program stays its own. On one, two, three, four and eight."""
     def run(n, used, accel=None, cmd=''):

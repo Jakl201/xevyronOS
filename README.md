@@ -93,7 +93,7 @@ Build products, including the disk image with your files, are in `%LOCALAPPDATA%
 | `python build.py` | Build what changed and update the disk image. Your files in `/home` and `/etc` are kept. |
 | `python build.py --fresh` | Create a new disk image. **Deletes everything stored in Xevyron OS.** |
 | `python build.py --iso` | Also write `XevyronOS.iso`, the live system for CD and USB stick, with the keyboard layout and time zone of this computer |
-| `python tools/test.py` | Run the complete test suite in parallel virtual machines and write [TEST_RESULTS.md](TEST_RESULTS.md) |
+| `python tools/test.py` | Run the complete test suite in parallel virtual machines and write [TEST_RESULTS.md](TEST_RESULTS.md). Up to three groups that fail get a second run by themselves, and the report names them |
 | `python tools/test.py finder_files terminal` | Run single test groups |
 
 ## The desktop
@@ -132,7 +132,7 @@ An application is a folder, and to pass it on a single `.xvapp` file. A double-c
 
 Ready programs to download are in the release [Programs for Xevyron OS](https://github.com/Jakl201/xevyronOS/releases/tag/programs). Installed programs appear in the Finder under **Applications** and in the overview that opens with the Super key.
 
-VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; under the name Vulpes it is an application like others, shows the web and plays sound and films, and its processes for pages reach neither files nor other programs. It cannot print, plays no protected films, and nobody else has examined it, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
+VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; under the name Vulpes it is an application like others, shows the web and plays sound and films, and its processes for pages reach neither files nor other programs. It prints into PDF files but not on paper, plays no protected films, and nobody else has examined it, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
 
 ### Terminal
 

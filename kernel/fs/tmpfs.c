@@ -128,6 +128,8 @@ static bool fill(struct tnode *t, size_t pi) {
     __atomic_add_fetch(&used, 1, __ATOMIC_RELAXED);
     return true;
 }
+/* What files leave free, so that a full drive does not keep every program from starting, also the one that would tidy up. */
+static u64 reserve(void) { return MIN(pmm_total() / 16, 32ull << 20); }
 static phys_t t_page(struct inode *i, u64 n, bool make) {
     struct tnode *t = i->priv;
     if (n >= T_MAX / PAGE_SIZE || (make && !room(t, n + 1)) || n >= t->npages || (make && !fill(t, n))) return 0;
@@ -140,7 +142,7 @@ static ssize_t t_write(struct inode *i, const void *buf, size_t n, u64 off) {
     size_t done = 0;
     while (done < n) {
         size_t po = (off + done) & PAGE_MASK, c = MIN(n - done, PAGE_SIZE - po), pi = (off + done) >> 12;
-        if (!fill(t, pi)) break;
+        if ((!t->pages[pi] && pmm_free_bytes() <= reserve()) || !fill(t, pi)) break;
         memcpy(t->pages[pi] + po, (const u8 *)buf + done, c);
         done += c;
     }
@@ -175,10 +177,11 @@ static void t_evict(struct inode *i) {
     if (!t->linked) destroy(t);
 }
 static struct fs *devfs;
-static int t_statfs(struct fs *fs, struct statfs *o) { /* files may take all memory that is free */
+static int t_statfs(struct fs *fs, struct statfs *o) { /* files may take all memory that is free, but for the reserve */
     if (fs == devfs) return 0;
     o->block_size = PAGE_SIZE;
-    o->free_blocks = pmm_free_bytes() / PAGE_SIZE;
+    u64 left = pmm_free_bytes(), keep = reserve();
+    o->free_blocks = left > keep ? (left - keep) / PAGE_SIZE : 0;
     o->blocks = used + o->free_blocks;
     return 0;
 }

@@ -255,6 +255,16 @@
  // Used on Android to pass the list of fonts on the device
  // to the child process
  struct SystemFontListEntry {
+--- a/dom/locales/en-US/chrome/layout/printing.properties
++++ b/dom/locales/en-US/chrome/layout/printing.properties
+@@ -38,6 +38,7 @@
+ # when print previewing.
+ #
+ PERR_FAILURE=An error occurred while printing.
++PERR_PDF_NOT_SAVED=The PDF could not be saved. There may be no space left on the drive.
+ 
+ PERR_ABORT=The print job was aborted, or canceled.
+ PERR_NOT_AVAILABLE=Some printing functionality is not currently available.
 --- a/dom/media/MediaManager.cpp
 +++ b/dom/media/MediaManager.cpp
 @@ -2447,9 +2447,20 @@
@@ -534,6 +544,19 @@
      LOCAL_INCLUDES += [
          "/gfx/cairo/cairo/src",
      ]
+--- a/gfx/thebes/PrintTargetPDF.cpp
++++ b/gfx/thebes/PrintTargetPDF.cpp
+@@ -24,8 +24,8 @@
+   nsCOMPtr<nsIOutputStream> out = reinterpret_cast<nsIOutputStream*>(closure);
+   do {
+     uint32_t wrote = 0;
+-    if (NS_FAILED(out->Write((const char*)data, length, &wrote))) {
+-      break;
++    if (NS_FAILED(out->Write((const char*)data, length, &wrote)) || !wrote) {
++      return CAIRO_STATUS_WRITE_ERROR;
+     }
+     data += wrote;
+     length -= wrote;
 --- a/gfx/thebes/gfxFT2FontList.cpp
 +++ b/gfx/thebes/gfxFT2FontList.cpp
 @@ -7,7 +7,9 @@
@@ -1015,7 +1038,7 @@
 +#endif /* GFX_XEVYRON_PLATFORM_H */
 --- a/gfx/thebes/moz.build
 +++ b/gfx/thebes/moz.build
-@@ -151,6 +151,20 @@
+@@ -151,6 +151,24 @@
              "XlibDisplay.cpp",
          ]
  
@@ -1025,18 +1048,22 @@
 +        "gfxFT2Fonts.h",
 +        "gfxXevyronPlatform.h",
 +    ]
++    EXPORTS.mozilla.gfx += [
++        "PrintTargetPDF.h",
++    ]
 +    SOURCES += [
 +        "gfxFT2FontBase.cpp",
 +        "gfxFT2FontList.cpp",
 +        "gfxFT2Fonts.cpp",
 +        "gfxFT2Utils.cpp",
 +        "gfxXevyronPlatform.cpp",
++        "PrintTargetPDF.cpp",
 +    ]
 +
  elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "windows":
      EXPORTS += [
          "gfxDWriteCommon.h",
-@@ -280,10 +294,10 @@
+@@ -280,10 +298,10 @@
      "/widget/gtk",
  ]
  
@@ -4793,6 +4820,65 @@
  
  Library('jsoncpp')
  
+--- a/toolkit/components/printing/content/print.js
++++ b/toolkit/components/printing/content/print.js
+@@ -405,6 +405,9 @@
+       }
+     }
+ 
++    let pdfFailed = false;
++    let sourceBrowser =
++      this.printPreviewEl.getSourceBrowsingContext()?.top.embedderElement;
+     await window._initialized;
+ 
+     // This seems like it should be handled automatically but it isn't.
+@@ -422,6 +425,7 @@
+       await this._doPrint(bc, settings);
+     } catch (e) {
+       console.error(e);
++      pdfFailed = settings.printerName == PrintUtils.SAVE_TO_PDF_PRINTER;
+     }
+ 
+     if (settings.printerName == PrintUtils.SAVE_TO_PDF_PRINTER) {
+@@ -435,6 +439,9 @@
+     }
+ 
+     window.close();
++    if (pdfFailed && sourceBrowser) {
++      PrintUtils.displayPdfError(sourceBrowser);
++    }
+     return true;
+   },
+ 
+@@ -1660,7 +1667,8 @@
+     // the correct settings. Mac and Gtk support save to pdf functionality
+     // in the native dialog, so it can be shown regardless.
+     this.querySelector("#system-print").hidden =
+-      AppConstants.platform === "win" && !settings.defaultSystemPrinter;
++      !("@mozilla.org/widget/printdialog-service;1" in Cc) ||
++      (AppConstants.platform === "win" && !settings.defaultSystemPrinter);
+ 
+     this.querySelector("#two-sided-printing").hidden = !settings.supportsDuplex;
+   }
+--- a/toolkit/components/printing/content/printUtils.js
++++ b/toolkit/components/printing/content/printUtils.js
+@@ -437,6 +437,16 @@
+     // PERR_FAILURE is the catch-all error message if we've gotten one that
+     // we don't recognize.
+     return "FAILURE";
++  },
++
++  // A PDF that could not be written, which would otherwise pass unnoticed.
++  displayPdfError(browser) {
++    Services.prompt.asyncAlert(
++      browser.browsingContext,
++      Services.prompt.MODAL_TYPE_TAB,
++      this._bundle.GetStringFromName("print_error_dialog_title"),
++      this._bundle.GetStringFromName("PERR_PDF_NOT_SAVED")
++    );
+   },
+ 
+   _displayPrintingError(nsresult, isPrinting, browser) {
 --- /dev/null
 +++ b/toolkit/components/processtools/ProcInfo_xevyron.cpp
 @@ -0,0 +1,80 @@
@@ -6019,8 +6105,242 @@
 +
 +#endif  // widget_xevyron_Keys_h
 --- /dev/null
++++ b/widget/xevyron/Printing.cpp
+@@ -0,0 +1,153 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "Printing.h"
++
++#include <string.h>
++#include <sys/stat.h>
++
++#include "mozilla/gfx/PrintTargetPDF.h"
++#include "nsDirectoryServiceDefs.h"
++#include "nsDirectoryServiceUtils.h"
++#include "nsIInputStream.h"
++#include "nsIOutputStream.h"
++#include "nsISeekableStream.h"
++#include "nsNetUtil.h"
++#include "nsPrintSettingsImpl.h"
++
++using namespace mozilla;
++using mozilla::gfx::IntSize;
++using mozilla::gfx::PrintEndDocumentPromise;
++using mozilla::gfx::PrintTarget;
++using mozilla::gfx::PrintTargetPDF;
++
++NS_IMPL_ISUPPORTS(nsDeviceContextSpecXevyron, nsIDeviceContextSpec)
++
++nsDeviceContextSpecXevyron::~nsDeviceContextSpecXevyron() {
++  if (mPart) {  // given up, or only looked at
++    mPart->Remove(false);
++  }
++}
++
++NS_IMETHODIMP
++nsDeviceContextSpecXevyron::Init(nsIPrintSettings* aSettings,
++                                 bool aIsPrintPreview) {
++  mPrintSettings = aSettings;
++  if (!aIsPrintPreview && aSettings->GetOutputDestination() ==
++                              nsIPrintSettings::kOutputDestinationPrinter) {
++    return NS_ERROR_GFX_PRINTER_NO_PRINTER_AVAILABLE;
++  }
++  return NS_OK;
++}
++
++already_AddRefed<PrintTarget> nsDeviceContextSpecXevyron::MakePrintTarget() {
++  double width, height;
++  mPrintSettings->GetEffectiveSheetSize(&width, &height);
++  const auto size = IntSize::Ceil(width / TWIPS_PER_POINT_FLOAT,
++                                  height / TWIPS_PER_POINT_FLOAT);
++
++  nsCOMPtr<nsIOutputStream> out;
++  if (mPrintSettings->GetOutputDestination() ==
++      nsIPrintSettings::kOutputDestinationStream) {
++    mPrintSettings->GetOutputStream(getter_AddRefs(out));
++    return PrintTargetPDF::CreateOrNull(out, size);
++  }
++
++  nsString path;
++  mPrintSettings->GetToFileName(path);
++  nsCOMPtr<nsIFile> part;
++  if (path.IsEmpty()) {  // a preview
++    if (NS_FAILED(NS_GetSpecialDirectory(NS_OS_TEMP_DIR,
++                                         getter_AddRefs(part))) ||
++        NS_FAILED(part->Append(u"print.pdf.part"_ns))) {
++      return nullptr;
++    }
++  } else {
++    if (NS_FAILED(NS_NewLocalFile(path, getter_AddRefs(mFile))) ||
++        NS_FAILED(NS_NewLocalFile(path + u".part"_ns, getter_AddRefs(part)))) {
++      return nullptr;
++    }
++  }
++  if (NS_FAILED(part->CreateUnique(nsIFile::NORMAL_FILE_TYPE, 0600))) {
++    return nullptr;
++  }
++  mPart = part;
++  if (NS_FAILED(NS_NewLocalFileOutputStream(getter_AddRefs(out), part))) {
++    return nullptr;
++  }
++  return PrintTargetPDF::CreateOrNull(out, size);
++}
++
++// A PDF ends with a mark. If the drive was full it is not there.
++static nsresult CheckComplete(nsIFile* aFile) {
++  static constexpr char kEnd[] = "%%EOF";
++  char last[16];
++  nsCOMPtr<nsIInputStream> in;
++  nsresult rv = NS_NewLocalFileInputStream(getter_AddRefs(in), aFile);
++  NS_ENSURE_SUCCESS(rv, rv);
++  nsCOMPtr<nsISeekableStream> seek = do_QueryInterface(in);
++  NS_ENSURE_TRUE(seek, NS_ERROR_FAILURE);
++  rv = seek->Seek(nsISeekableStream::NS_SEEK_END, -int64_t(sizeof(last)));
++  NS_ENSURE_SUCCESS(rv, rv);
++  uint32_t n = 0;
++  rv = in->Read(last, sizeof(last), &n);
++  NS_ENSURE_SUCCESS(rv, rv);
++  return nsDependentCSubstring(last, n).Find(kEnd) == kNotFound
++             ? NS_ERROR_FILE_NO_DEVICE_SPACE
++             : NS_OK;
++}
++
++RefPtr<PrintEndDocumentPromise> nsDeviceContextSpecXevyron::EndDocument() {
++  if (!mFile) {
++    return PrintEndDocumentPromise::CreateAndResolve(true, __func__);
++  }
++  return EndDocumentAsync(
++      __func__,
++      [part = std::move(mPart), file = std::move(mFile)]() -> nsresult {
++        nsAutoString name;
++        nsresult rv = CheckComplete(part);
++        if (NS_SUCCEEDED(rv)) {
++          rv = file->GetLeafName(name);
++        }
++        if (NS_SUCCEEDED(rv)) {
++          mode_t mask = umask(0);
++          umask(mask);
++          part->SetPermissions(0666 & ~mask);
++          rv = part->RenameTo(nullptr, name);
++        }
++        if (NS_FAILED(rv)) {
++          part->Remove(false);
++        }
++        return rv;
++      });
++}
++
++namespace {
++class nsPrintSettingsXevyron final : public nsPrintSettings {
++ public:
++  nsPrintSettingsXevyron() {
++    SetOutputFormat(nsIPrintSettings::kOutputFormatPDF);
++    SetPaperId(u"iso_a4"_ns);
++    SetPaperSizeUnit(nsIPrintSettings::kPaperSizeMillimeters);
++    SetPaperWidth(210);
++    SetPaperHeight(297);
++  }
++};
++}  // namespace
++
++nsresult nsPrintSettingsServiceXevyron::_CreatePrintSettings(
++    nsIPrintSettings** aResult) {
++  RefPtr<nsPrintSettings> settings = new nsPrintSettingsXevyron();
++  (void)InitPrintSettingsFromPrefs(settings, false,
++                                   nsIPrintSettings::kInitSaveAll);
++  settings.forget(aResult);
++  return NS_OK;
++}
++
++already_AddRefed<nsIPrintSettings> CreatePlatformPrintSettings(
++    const PrintSettingsInitializer& aSettings) {
++  auto settings = MakeRefPtr<nsPrintSettingsXevyron>();
++  settings->InitWithInitializer(aSettings);
++  return settings.forget();
++}
+--- /dev/null
++++ b/widget/xevyron/Printing.h
+@@ -0,0 +1,75 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef mozilla_widget_xevyron_Printing_h
++#define mozilla_widget_xevyron_Printing_h
++
++#include "mozilla/gfx/PrintPromise.h"
++#include "nsCOMPtr.h"
++#include "nsIDeviceContextSpec.h"
++#include "nsIFile.h"
++#include "nsPrintSettingsService.h"
++#include "nsPrinterListBase.h"
++
++// Xevyron OS knows no printers. A page is printed into a PDF file.
++
++class nsDeviceContextSpecXevyron final : public nsIDeviceContextSpec {
++ public:
++  NS_DECL_ISUPPORTS
++
++  NS_IMETHOD Init(nsIPrintSettings* aSettings, bool aIsPrintPreview) override;
++  already_AddRefed<PrintTarget> MakePrintTarget() override;
++  NS_IMETHOD BeginDocument(const nsAString& aTitle,
++                           const nsAString& aPrintToFileName,
++                           uint64_t aBrowsingContextId, int32_t aStartPage,
++                           int32_t aEndPage) override {
++    return NS_OK;
++  }
++  RefPtr<mozilla::gfx::PrintEndDocumentPromise> EndDocument() override;
++  NS_IMETHOD BeginPage(const IntSize& aSizeInPoints) override { return NS_OK; }
++  NS_IMETHOD EndPage() override { return NS_OK; }
++
++ private:
++  ~nsDeviceContextSpecXevyron();
++
++  // What is written until the document is complete. It lies beside the file it
++  // will become, so that a name never stands for half a document.
++  nsCOMPtr<nsIFile> mPart;
++  nsCOMPtr<nsIFile> mFile;
++};
++
++class nsPrintSettingsServiceXevyron final : public nsPrintSettingsService {
++ public:
++  nsresult _CreatePrintSettings(nsIPrintSettings** aResult) override;
++};
++
++class nsPrinterListXevyron final : public nsPrinterListBase {
++ public:
++  NS_IMETHOD InitPrintSettingsFromPrinter(
++      const nsAString&, nsIPrintSettings* aSettings) override {
++    aSettings->SetIsInitializedFromPrinter(true);
++    return NS_OK;
++  }
++
++  nsTArray<PrinterInfo> Printers() const override { return {}; }
++  RefPtr<nsIPrinter> CreatePrinter(PrinterInfo) const override {
++    return nullptr;
++  }
++
++ private:
++  ~nsPrinterListXevyron() = default;
++
++  mozilla::Maybe<PrinterInfo> PrinterByName(nsString) const override {
++    return mozilla::Nothing();
++  }
++  mozilla::Maybe<PrinterInfo> PrinterBySystemName(nsString) const override {
++    return mozilla::Nothing();
++  }
++  nsresult SystemDefaultPrinterName(nsAString& aName) const override {
++    aName.Truncate();
++    return NS_OK;
++  }
++};
++
++#endif  // mozilla_widget_xevyron_Printing_h
+--- /dev/null
 +++ b/widget/xevyron/components.conf
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,124 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -6120,9 +6440,34 @@
 +        'constructor': 'nsUserIdleServiceXevyron::GetInstance',
 +    },
 +]
++
++if defined('NS_PRINTING'):
++    Classes += [
++        {
++            'cid': '{7a0f7c1d-52c4-4e0b-8c8b-0d6f4b1e93a5}',
++            'contract_ids': ['@mozilla.org/gfx/devicecontextspec;1'],
++            'type': 'nsDeviceContextSpecXevyron',
++            'headers': ['/widget/xevyron/Printing.h'],
++            'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++        },
++        {
++            'cid': '{841387c8-72e6-484b-9296-bf6eea80d58a}',
++            'contract_ids': ['@mozilla.org/gfx/printsettings-service;1'],
++            'type': 'nsPrintSettingsServiceXevyron',
++            'headers': ['/widget/xevyron/Printing.h'],
++            'init_method': 'Init',
++        },
++        {
++            'cid': '{a6cf9129-15b3-11d2-932e-00805f8add32}',
++            'contract_ids': ['@mozilla.org/gfx/printerlist;1'],
++            'type': 'nsPrinterListXevyron',
++            'headers': ['/widget/xevyron/Printing.h'],
++            'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++        },
++    ]
 --- /dev/null
 +++ b/widget/xevyron/moz.build
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,42 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -6147,6 +6492,11 @@
 +    "nsWidgetFactory.cpp",
 +    "nsWindow.cpp",
 +]
++
++if CONFIG["NS_PRINTING"]:
++    UNIFIED_SOURCES += [
++        "Printing.cpp",
++    ]
 +
 +XPCOM_MANIFESTS += [
 +    "components.conf",

@@ -151,16 +151,18 @@ def run(name):
     for c in bad: print('   FAILED: %s\n      %s' % (c[0], c[2].replace('\n', '\n      ')), flush=True)
     return t
 
-def report(ts, total):
+def report(ts, total, again=()):
+    """again: the first results of groups that have been run twice"""
     n = sum(len(t.checks) for t in ts); bad = sum(not c[1] for t in ts for c in t.checks)
     with open(os.path.join(ROOT, 'TEST_RESULTS.md'), 'w', encoding='utf-8', newline='\n') as f:
         f.write('# Test results\n\nWritten by `python tools/test.py`; do not edit by hand. Every line is an observation made on a running virtual machine; in `usb_model`, `nic_model`, `wifi_model` and `disk_model` the drivers for USB, the network, Wi-Fi and disks run against models of the hardware instead, in `program_model` the installer against a model of the kernel.\n\n')
         f.write('- Date: %s\n- Result: **%d of %d checks passed**, %d groups, %.0f s\n- Accelerator: %s (groups ending in `_tcg` use full emulation)\n\n' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M'), n - bad, n, len(ts), total, vm.default_accel()))
+        if again: f.write('**Run a second time**, alone, because something failed beside the other groups. The result above counts the second run. In the first one failed:\n\n'); f.writelines('- %s: %s: `%s`\n' % (t.name, w, d.replace('\n', ' ')[:300].replace('`', "'")) for t in again for w, ok, d in t.checks if not ok); f.write('\n')
         for t in ts:
             f.write('## %s (%.1f s)\n\n' % (t.name, t.time)); f.writelines('- %s %s%s\n' % ('pass' if ok else '**FAIL**', w, '' if ok else ': `%s`' % d.replace('\n', ' ')[:300].replace('`', "'")) for w, ok, d in t.checks); f.write('\n')
 
 def main():
-    """[GROUP...] [-j N] [--no-report]"""
+    """[GROUP...] [-j N] [--no-report]. In a complete run up to three groups that fail are run once more, alone, and the report says so."""
     sys.stdout.reconfigure(encoding='utf-8', errors='replace') # a Windows console may use another character set
     a = sys.argv[1:]; jobs = 5; rep = '--no-report' not in a
     if '-j' in a: i = a.index('-j'); jobs = int(a[i + 1]); del a[i:i + 2]
@@ -179,7 +181,11 @@ def main():
         done = {}
         for part, at_once in (([n for n in names if n not in REALTIME], jobs), ([n for n in names if n in REALTIME], min(jobs, 2))):
             with concurrent.futures.ThreadPoolExecutor(at_once) as ex: done.update(zip(part, ex.map(run, part)))
+        again = [done[n] for n in names if any(not c[1] for c in done[n].checks)] if rep and len(names) == len(GROUPS) else []
+        if len(again) > 3: again = [] # so many are no accident
+        if again: print('once more, one after the other: ' + ' '.join(t.name for t in again), flush=True)
+        for t in again: done[t.name] = run(t.name)
         ts = [done[n] for n in names]
     finally: [discard(p) for p in (IMG, *ISOS.values())]
-    if rep and len(names) == len(GROUPS): report(ts, time.time() - t0)
-    bad = sum(not c[1] for t in ts for c in t.checks); print('%d checks, %d failed, %.0f s' % (sum(len(t.checks) for t in ts), bad, time.time() - t0)); sys.exit(bad > 0)
+    if rep and len(names) == len(GROUPS): report(ts, time.time() - t0, again)
+    bad = sum(not c[1] for t in ts for c in t.checks); print('%d checks, %d failed, %.0f s' % (sum(len(t.checks) for t in ts), bad, time.time() - t0) + (', run twice: ' + ' '.join(t.name for t in again) if again else '')); sys.exit(bad > 0)

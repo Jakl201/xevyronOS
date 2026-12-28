@@ -212,6 +212,40 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         v.key('ctrl-t'); tiles = X + 380, Y + 340, 720, 90; t.ok('a new tab with its page', wait(lambda: colors(*tiles) > 100, 20), colors(*tiles)); time.sleep(.5); v.drag(X + 190, Y - 62, X + 340, Y + 503, steps=14, pause=.06); wait(lambda: len(v.windows()) == 2, 10); t.eq('a tab pulled out of the window gets its own', len(v.windows()), 2)
         v.key('ctrl-l'); v.type('about:preferences\n'); t.ok('the settings', v.window('Settings', timeout=15)); t.shot(v, 'firefox-window'); v.key('ctrl-w'); t.ok('closing its only tab closes a window', v.gone('Settings')); says('the first window is active again', 'focus')
         v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', crashes(v), []); v.close(); discard(img)
+    def pages_of(data):
+        """A PDF from Vulpes, read without its help -> [(width, height) of each page], and whether every place in its list of contents is right"""
+        import zlib; objects = {int(m[1]): m for m in re.finditer(rb'(?s)(?<![0-9])(\d+) 0 obj\s(.*?)\sendobj', data)}; texts = [m[2] for m in objects.values() if not re.search(rb'\bstream\r?\n', m[2])]; good = data.startswith(b'%PDF-1.') and data.rstrip().endswith(b'%%EOF')
+        start = int(re.search(rb'startxref\s+(\d+)\s+%%EOF\s*$', data)[1]); head = data[start:start + 40]
+        for m in objects.values():
+            if b'/ObjStm' in m[2]: texts.append(zlib.decompress(m[2].split(b'stream', 1)[1].lstrip(b'\r\n')))
+        if head.startswith(b'xref'):
+            rows = re.findall(rb'(\d{10}) (\d{5}) ([nf])', data[start:]); good = good and all(re.match(rb'%d 0 obj' % i, data[int(a):int(a) + 20]) for i, (a, _, k) in enumerate(rows) if k == b'n')
+        else: good = good and bool(re.match(rb'\d+ 0 obj', head)) # the list itself is packed
+        boxes = [tuple(float(x) for x in m[1].split()[2:]) for x in texts for m in re.finditer(rb'/MediaBox\s*\[([^]]*)\]', x)]; return boxes, good
+    @group(200)
+    def firefox_printing(t):
+        """A page becomes a PDF file: with the dialog and by a script, upright and across, given up, onto a full drive; what Vulpes shows of its own file. tools/firefox-print.html"""
+        import io; from PIL import Image; b = io.BytesIO(); Image.effect_noise((600, 400), 60).save(b, 'PNG'); png = b.getvalue()
+        img = with_firefox('firefox_printing', {'page.html': beside('firefox-print.html'), 'one picture.png': png, 'p/user.js': PREFS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True)
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); v.window('Three pages', timeout=40); said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); D = '/home/Downloads/'
+        t.ok('the page is there', wait(lambda: 'ready' in said(), 20), said()); time.sleep(1); have = lambda: v.sh('ls -a /home/Downloads'); size = lambda n: int((re.findall(r'^\d+', v.sh('wc -c < "%s"' % n)) or [0])[0])
+        def dialog(what, open_):
+            n = said().count('beforeprint'); open_(); return t.ok(what, wait(lambda: said().count('beforeprint') > n, 15), said()[-5:]) and time.sleep(3) is None # until the preview stands
+        def save(name=None):
+            """Enter in the dialog for printing, then the name in the dialog for files"""
+            v.key('ret'); v.sees('Save', timeout=10); time.sleep(.6)
+            if name: v.key('ctrl-a'); v.type(name)
+            v.key('ret')
+        def there(n): return wait(lambda: size(D + n) > 1000 and '.part' not in have(), 20)
+        dialog('Ctrl+P', lambda: v.key('ctrl-p')); im = picture(t.shot(v, 'firefox-printing')); t.ok('the preview shows the page as on paper', len([1 for x in range(0, im.width, 4) for y in range(80, im.height, 4) if im.getpixel((x, y))[0] > 200 and im.getpixel((x, y))[1] < 60]) > 60)
+        v.key('ret'); t.ok('it asks for a name, and proposes the title', v.sees('Three pages.pdf', timeout=10), v.texts()); time.sleep(.6); v.key('ret'); t.ok('the file is there, and nothing else', there('Three pages.pdf'), have()); t.ok('the page hears when it is over', wait(lambda: 'afterprint' in said(), 8), said())
+        time.sleep(1); w = v.still('Three pages'); dialog('print() of a script', lambda: v.click(w['x'] + 45, w['y'] + 85 + 20)); v.click(w['x'] + 1049, w['y'] + 239); time.sleep(2); save('Second.pdf'); t.ok('it is saved too', there('Second.pdf'), have()); t.ok('and the script goes on', wait(lambda: 'print returned' in said(), 8), said())
+        time.sleep(1); dialog('once more', lambda: v.key('ctrl-p')); v.key('esc'); time.sleep(1); dialog('Escape closes the dialog, it can be opened again', lambda: v.key('ctrl-p')); v.key('ret'); v.sees('Save', timeout=10); time.sleep(.6); v.key('esc'); time.sleep(1); v.key('esc'); time.sleep(1); t.eq('without a name nothing is saved', sorted(x for x in have().split() if x.endswith('.pdf')), ['Second.pdf', 'pages.pdf'])
+        v.key('ctrl-t'); time.sleep(1); v.type('file:///home/Downloads/Three%20pages.pdf\n'); t.ok('Vulpes shows its own file', wait(lambda: any('pdf' in w['title'].lower() or 'Three pages' == w['title'] for w in v.windows()), 15), v.windows()); time.sleep(3); t.shot(v, 'firefox-printed'); w = v.still(v.windows()[0]['title']); v.click(w['x'] + w['w'] // 2, w['y'] + w['h'] // 2)
+        v.key('ctrl-a', 'ctrl-c'); words = 'First sheet|Second sheet|Third sheet|Wörter für Straße|Ωμέγα|Привет|PAPERONLY'.split('|'); clip = lambda: v.sh('cat /tmp/.clipboard'); t.ok('its text can be selected: all three pages, with every letter, and only what belongs on paper', wait(lambda: all(x in clip() for x in words), 10) and 'SCREENONLY' not in clip(), clip()[-600:]); v.key('ctrl-w'); time.sleep(1)
+        v.sh('yes 0123456789abcdef0123456789abcdef | head -n 2000 > /home/gap; cat /home/firefox/firefox /home/firefox/firefox /home/firefox/firefox /home/firefox/firefox /home/firefox/firefox > /home/fill; rm /home/gap; sync', 60); free = v.sh('df'); dialog('with a full drive', lambda: v.key('ctrl-p')); save('Full.pdf'); time.sleep(4); t.ok('there is no half file', 'Full' not in have(), (have(), free)); im = picture(t.shot(v, 'firefox-print-full')); t.ok('and Vulpes says so', im.getpixel((w['x'] + 60, w['y'] + 330))[0] < 200, im.getpixel((w['x'] + 60, w['y'] + 330))); v.key('esc'); v.sh('rm /home/fill')
+        t.eq('without a crash', crashes(v), []); v.sh('sync'); v.close(); f, off, _ = novafs.open_image(img, 'rb'); fs = novafs.NovaFS(f, off); one, two = [fs.read(fs.find('users/user/Downloads/' + n)) for n in ('Three pages.pdf', 'Second.pdf')]; f.close(); discard(img)
+        for n, x, W, H in ('dialog', one, 595, 842), ('script', two, 842, 595): boxes, good = pages_of(x); t.ok('the file of the %s: three sheets of A4, %s, and in order' % (n, 'upright' if H > W else 'across'), good and len(boxes) == 3 and all(abs(b[0] - W) < 1.5 and abs(b[1] - H) < 1.5 for b in boxes), (boxes, good, len(x)))
     @group(200)
     def firefox_dragging(t):
         """Files and text from other programs into a page, pictures and text of a page to other programs: tools/firefox-drag.html"""

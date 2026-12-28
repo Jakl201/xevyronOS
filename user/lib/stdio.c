@@ -60,7 +60,7 @@ static i64 io_seek(FILE *f, i64 at, int from) {
 }
 static int empty(FILE *f) { /* write what waits, or go back to where the program is */
     int n = f->pos, r = 0;
-    if (f->fd == 1) { flush(); return f->error ? EOF : 0; }
+    if (f->fd == 1) { flush(); if (out_lost) { f->error = true; fail(out_lost); } return f->error ? EOF : 0; }
     if (f->writing) { f->pos = 0; f->writing = false; if (n && (r = io_write(f, f->buf, (size_t)n))) { f->error = true; fail(r); return EOF; } return 0; }
     if (f->len > f->pos && io_seek(f, -(i64)(f->len - f->pos), SEEK_CUR) < 0) return 0; /* a pipe: it stays */
     f->pos = f->len = 0;

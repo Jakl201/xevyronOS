@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.25 (2026-12-28)
+
+Printing in Vulpes, the browser made from the source of Firefox, into PDF files. The system knows no printers. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Printing in Vulpes:** `Ctrl+P`, or a page itself, opens Firefox's dialog with its preview, page range, paper, orientation, margins and scale. The result is a PDF file, whose text can be selected and searched. The paper is A4 until another one is chosen.
+
+### Fixed
+
+- **A full `/tmp` stopped the computer.** Files there could take all of the memory; then no program could start any more, not even the one to delete them. A sixteenth of the memory, at most 32 MB, now stays free of them.
+- **A full drive went unnoticed.** `cat file > copy` ended without a mistake although the copy was not complete, and so did every program that writes to its standard output. They now say so and end with 1.
+
+Programs made for older versions run unchanged. Those that contain the C library have to be linked again to notice a full drive.
+
 ## 0.24 (2026-12-28)
 
 Dragging between programs: text as well as files, and also to and from programs that draw everything themselves, above all Vulpes, the browser made from the source of Firefox. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
