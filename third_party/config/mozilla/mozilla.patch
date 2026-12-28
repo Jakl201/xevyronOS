@@ -5434,7 +5434,7 @@
      DIRS += [toolkit]
  
  if toolkit == "cocoa":
-@@ -336,7 +336,7 @@
+@@ -336,17 +336,17 @@
  if CONFIG["MOZ_X11"] or CONFIG["MOZ_WAYLAND"]:
      DIRS += ["x11"]
  
@@ -5443,7 +5443,10 @@
      UNIFIED_SOURCES += [
          "nsBaseFilePicker.cpp",
      ]
-@@ -346,7 +346,7 @@
+ 
+-if toolkit in {"gtk", "cocoa", "windows"}:
++if toolkit in {"gtk", "cocoa", "windows", "xevyron"}:
+     UNIFIED_SOURCES += [
          "nsBaseColorPicker.cpp",
      ]
  
@@ -5463,6 +5466,110 @@
  already_AddRefed<nsIBidiKeyboard> nsIWidget::CreateBidiKeyboardInner() {
    // no bidi keyboard implementation
    return nullptr;
+--- /dev/null
++++ b/widget/xevyron/Choose.cpp
+@@ -0,0 +1,75 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "Choose.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "nsThreadUtils.h"
++
++extern char** environ;
++
++static const char kProgram[] = "/apps/choose";
++
++nsresult mozilla::widget::Choose(
++    const nsTArray<nsCString>& aArguments,
++    std::function<void(const nsCString&)>&& aAnswer) {
++  nsTArray<char*> args;
++  args.AppendElement(const_cast<char*>(kProgram));
++  for (const nsCString& argument : aArguments) {
++    args.AppendElement(const_cast<char*>(argument.get()));
++  }
++  args.AppendElement(nullptr);
++
++  int ends[2];
++  if (pipe2(ends, O_CLOEXEC)) {
++    return NS_ERROR_FAILURE;
++  }
++  posix_spawn_file_actions_t actions;
++  posix_spawn_file_actions_init(&actions);
++  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
++  pid_t pid = 0;
++  const int failed =
++      posix_spawn(&pid, kProgram, &actions, nullptr, args.Elements(), environ);
++  posix_spawn_file_actions_destroy(&actions);
++  close(ends[1]);
++  if (failed) {
++    close(ends[0]);
++    return NS_ERROR_FAILURE;
++  }
++
++  auto wait = [tell = std::move(aAnswer), pid, end = ends[0]]() mutable {
++    nsAutoCString answer;
++    char part[4096];
++    for (;;) {
++      const ssize_t n = read(end, part, sizeof part);
++      if (n > 0) {
++        answer.Append(part, n);
++      } else if (n == 0 || errno != EINTR) {
++        break;
++      }
++    }
++    close(end);
++    int status = 1;
++    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
++    }
++    if (status || answer.IsEmpty() || answer.Last() != '\n') {
++      answer.Truncate();
++    } else {
++      answer.Truncate(answer.Length() - 1);
++    }
++    NS_DispatchToMainThread(NS_NewRunnableFunction(
++        "widget::Choose::Answer",
++        [tell = std::move(tell), answer = nsCString(answer)] {
++          tell(answer);
++        }));
++  };
++  return NS_DispatchBackgroundTask(
++      NS_NewRunnableFunction("widget::Choose::Wait", std::move(wait)),
++      NS_DISPATCH_EVENT_MAY_BLOCK);
++}
+--- /dev/null
++++ b/widget/xevyron/Choose.h
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_Choose_h
++#define widget_xevyron_Choose_h
++
++#include <functional>
++
++#include "nsString.h"
++#include "nsTArray.h"
++
++namespace mozilla::widget {
++
++// Asks the user with /apps/choose, a program of the system, which gets these
++// arguments. The answer arrives on the main thread, without its last line
++// break. It is empty if nothing was chosen. Can take as long as the user likes.
++nsresult Choose(const nsTArray<nsCString>& aArguments,
++                std::function<void(const nsCString&)>&& aAnswer);
++
++}  // namespace mozilla::widget
++
++#endif  // widget_xevyron_Choose_h
 --- /dev/null
 +++ b/widget/xevyron/GfxInfo.cpp
 @@ -0,0 +1,63 @@
@@ -5913,7 +6020,7 @@
 +#endif  // widget_xevyron_Keys_h
 --- /dev/null
 +++ b/widget/xevyron/components.conf
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,99 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -5923,7 +6030,6 @@
 +InitFunc = 'nsWidgetXevyronModuleCtor'
 +UnloadFunc = 'nsWidgetXevyronModuleDtor'
 +
-+# There is no picker for colors yet.
 +Classes = [
 +    {
 +        'cid': '{2d96b3df-c051-11d1-a827-0040959a28c9}',
@@ -5983,6 +6089,13 @@
 +        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
 +    },
 +    {
++        'cid': '{5c0e6a1b-8f43-4d0e-9a52-31c7b7d4e8a6}',
++        'contract_ids': ['@mozilla.org/parent/colorpicker;1'],
++        'type': 'nsColorPicker',
++        'headers': ['/widget/xevyron/nsColorPicker.h'],
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++    {
 +        'cid': '{0f9d7a4e-3c1b-4a55-8a7e-5b1c2d90e6f4}',
 +        'contract_ids': ['@mozilla.org/parent/filepicker;1'],
 +        'type': 'nsFilePicker',
@@ -6009,7 +6122,7 @@
 +]
 --- /dev/null
 +++ b/widget/xevyron/moz.build
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,36 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -6021,10 +6134,12 @@
 +# --headless, and widget/headless does the work of a window.
 +
 +UNIFIED_SOURCES += [
++    "Choose.cpp",
 +    "GfxInfo.cpp",
 +    "Keys.cpp",
 +    "nsAppShell.cpp",
 +    "nsClipboard.cpp",
++    "nsColorPicker.cpp",
 +    "nsDragService.cpp",
 +    "nsFilePicker.cpp",
 +    "nsLookAndFeel.cpp",
@@ -6403,6 +6518,98 @@
 +
 +#endif  // widget_xevyron_nsClipboard_h
 --- /dev/null
++++ b/widget/xevyron/nsColorPicker.cpp
+@@ -0,0 +1,58 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "nsColorPicker.h"
++
++#include "Choose.h"
++#include "mozilla/TextUtils.h"
++#include "mozilla/dom/BrowsingContext.h"
++
++NS_IMPL_ISUPPORTS(nsColorPicker, nsIColorPicker)
++
++// "#rrggbb", the only form that the program knows
++static bool IsPlainColor(const nsAString& aColor) {
++  if (aColor.Length() != 7 || aColor.First() != u'#') {
++    return false;
++  }
++  for (uint32_t i = 1; i < 7; i++) {
++    if (!mozilla::IsAsciiHexDigit(aColor[i])) {
++      return false;
++    }
++  }
++  return true;
++}
++
++nsresult nsColorPicker::InitNative(const nsTArray<nsString>& aDefaultColors) {
++  for (const nsString& color : aDefaultColors) {
++    if (IsPlainColor(color)) {
++      if (!mOffer.IsEmpty()) {
++        mOffer.Append(' ');
++      }
++      AppendUTF16toUTF8(color, mOffer);
++    }
++  }
++  return NS_OK;
++}
++
++nsresult nsColorPicker::OpenNative() {
++  nsTArray<nsCString> args;
++  args.AppendElement("color"_ns);
++  args.AppendElement(IsPlainColor(mInitialColor)
++                         ? NS_ConvertUTF16toUTF8(mInitialColor)
++                         : EmptyCString());
++  args.AppendElement(NS_ConvertUTF16toUTF8(mTitle));
++  args.AppendElement(mOffer);
++  nsresult rv = mozilla::widget::Choose(
++      args, [self = RefPtr{this}](const nsCString& aAnswer) {
++        nsCOMPtr<nsIColorPickerShownCallback> callback =
++            std::move(self->mCallback);
++        if (callback) {
++          callback->Done(NS_ConvertUTF8toUTF16(aAnswer));
++        }
++      });
++  if (NS_FAILED(rv)) {
++    mCallback = nullptr;
++  }
++  return rv;
++}
+--- /dev/null
++++ b/widget/xevyron/nsColorPicker.h
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef widget_xevyron_nsColorPicker_h
++#define widget_xevyron_nsColorPicker_h
++
++#include "nsBaseColorPicker.h"
++#include "nsTArray.h"
++
++// Asks for a color with /apps/choose. The page hears of it once, at the end.
++class nsColorPicker final : public nsBaseColorPicker {
++ public:
++  nsColorPicker() = default;
++
++  NS_DECL_ISUPPORTS
++
++ private:
++  ~nsColorPicker() = default;
++
++  // nsBaseColorPicker
++  nsresult InitNative(const nsTArray<nsString>& aDefaultColors) override;
++  nsresult OpenNative() override;
++
++  nsCString mOffer;
++};
++
++#endif  // widget_xevyron_nsColorPicker_h
+--- /dev/null
 +++ b/widget/xevyron/nsDragService.cpp
 @@ -0,0 +1,278 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
@@ -6758,28 +6965,20 @@
 +#endif  // widget_xevyron_nsDragService_h
 --- /dev/null
 +++ b/widget/xevyron/nsFilePicker.cpp
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,217 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "nsFilePicker.h"
 +
-+#include <errno.h>
-+#include <fcntl.h>
-+#include <spawn.h>
-+#include <sys/wait.h>
-+#include <unistd.h>
-+
++#include "Choose.h"
 +#include "nsArrayEnumerator.h"
 +#include "nsIFile.h"
 +#include "nsIURI.h"
 +#include "nsNetUtil.h"
-+#include "nsThreadUtils.h"
-+
-+extern char** environ;
-+
-+static const char kProgram[] = "/apps/choose";
++#include "nsPrintfCString.h"
++#include "nsReadableUtils.h"
 +
 +NS_IMPL_ISUPPORTS(nsFilePicker, nsIFilePicker)
 +
@@ -6813,65 +7012,27 @@
 +    path.Append(NS_ConvertUTF16toUTF8(mDefault));
 +  } else if (mMode == modeGetFolder) {
 +    kind = "folder";
++  } else if (mMode == modeOpenMultiple) {
++    kind = "many";
 +  }
-+  const NS_ConvertUTF16toUTF8 title(mTitle);
-+
-+  int ends[2];
-+  if (pipe2(ends, O_CLOEXEC)) {
-+    return NS_ERROR_FAILURE;
-+  }
-+  posix_spawn_file_actions_t actions;
-+  posix_spawn_file_actions_init(&actions);
-+  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
-+  char* const args[] = {
-+      const_cast<char*>(kProgram), const_cast<char*>(kind),
-+      const_cast<char*>(path.get()), const_cast<char*>(title.get()), nullptr};
-+  pid_t pid = 0;
-+  const int failed =
-+      posix_spawn(&pid, kProgram, &actions, nullptr, args, environ);
-+  posix_spawn_file_actions_destroy(&actions);
-+  close(ends[1]);
-+  if (failed) {
-+    close(ends[0]);
-+    return NS_ERROR_FAILURE;
++  nsTArray<nsCString> args;
++  args.AppendElement(nsDependentCString(kind));
++  args.AppendElement(path);
++  args.AppendElement(NS_ConvertUTF16toUTF8(mTitle));
++  const bool kinds = !mKinds.IsEmpty() && mMode != modeGetFolder;
++  if (kinds) {
++    args.AppendElement(mKinds);
++    args.AppendElement(nsPrintfCString("%d", mFilterIndex));
 +  }
 +
 +  mCallback = aCallback;
-+  mFile = nullptr;
++  mFiles.Clear();
 +  mIsOpen = true;
 +  RecordLastShownTime();
-+
-+  // The answer can take as long as the user likes.
-+  RefPtr<nsFilePicker> self = this;
-+  auto wait = [self = std::move(self), pid, end = ends[0]]() mutable {
-+    nsAutoCString answer;
-+    char part[512];
-+    for (;;) {
-+      const ssize_t n = read(end, part, sizeof part);
-+      if (n > 0) {
-+        answer.Append(part, n);
-+      } else if (n == 0 || errno != EINTR) {
-+        break;
-+      }
-+    }
-+    close(end);
-+    int status = 1;
-+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-+    }
-+    if (status || answer.IsEmpty() || answer.Last() != '\n') {
-+      answer.Truncate();
-+    } else {
-+      answer.Truncate(answer.Length() - 1);
-+    }
-+    NS_DispatchToMainThread(NS_NewRunnableFunction(
-+        "nsFilePicker::Answered",
-+        [self = std::move(self), answer = nsCString(answer)] {
-+          self->Answered(answer);
-+        }));
-+  };
-+  nsresult rv = NS_DispatchBackgroundTask(
-+      NS_NewRunnableFunction("nsFilePicker::Wait", std::move(wait)),
-+      NS_DISPATCH_EVENT_MAY_BLOCK);
++  nsresult rv = mozilla::widget::Choose(
++      args, [self = RefPtr{this}, kinds](const nsCString& aAnswer) {
++        self->Answered(aAnswer, kinds);
++      });
 +  if (NS_FAILED(rv)) {
 +    mIsOpen = false;
 +    mCallback = nullptr;
@@ -6879,23 +7040,51 @@
 +  return rv;
 +}
 +
-+void nsFilePicker::Answered(const nsCString& aPath) {
++void nsFilePicker::Answered(const nsCString& aAnswer, bool aKinds) {
 +  mIsOpen = false;
 +  nsCOMPtr<nsIFilePickerShownCallback> callback = std::move(mCallback);
 +  ResultCode result = returnCancel;
++  nsAutoCString paths(aAnswer);
++  if (aKinds && !paths.IsEmpty()) {
++    // The number of the kind that was shown at the end, in a line of its own
++    const int32_t line = paths.FindChar('\n');
++    nsresult rv = NS_ERROR_FAILURE;
++    const int32_t index =
++        line > 0 ? nsCString(Substring(paths, 0, line)).ToInteger(&rv) : 0;
++    if (NS_SUCCEEDED(rv)) {
++      mFilterIndex = index;
++      paths.Cut(0, line + 1);
++    } else {
++      paths.Truncate();
++    }
++  }
 +  // A page must not get a file from a click that was meant for the page.
-+  if (!aPath.IsEmpty() && !IsPickerInputProtected() &&
-+      NS_SUCCEEDED(NS_NewNativeLocalFile(aPath, getter_AddRefs(mFile)))) {
++  if (!paths.IsEmpty() && !IsPickerInputProtected()) {
++    nsTArray<nsCString> list;
++    if (mMode == modeOpenMultiple) {
++      ParseString(paths, '\n', list);
++    } else {
++      list.AppendElement(paths);  // a line break belongs to the name
++    }
++    for (const nsCString& path : list) {
++      nsCOMPtr<nsIFile> file;
++      if (NS_SUCCEEDED(NS_NewNativeLocalFile(path, getter_AddRefs(file)))) {
++        mFiles.AppendObject(file);
++      }
++    }
++  }
++  if (mFiles.Count()) {
 +    result = returnOK;
 +    bool exists = false;
-+    if (mMode == modeSave && NS_SUCCEEDED(mFile->Exists(&exists)) && exists) {
++    if (mMode == modeSave && NS_SUCCEEDED(mFiles[0]->Exists(&exists)) &&
++        exists) {
 +      result = returnReplace;  // the program has asked about that
 +    }
 +    nsCOMPtr<nsIFile> folder;
 +    if (mMode == modeGetFolder) {
-+      folder = mFile;
++      folder = mFiles[0];
 +    } else {
-+      mFile->GetParent(getter_AddRefs(folder));
++      mFiles[0]->GetParent(getter_AddRefs(folder));
 +    }
 +    mDisplayDirectory = folder;
 +  }
@@ -6904,8 +7093,35 @@
 +  }
 +}
 +
++// Some of this comes from the page. A line break would begin another kind, "|"
++// another list, and the program reads "\\n" as a line break.
++static nsCString Plain(const nsAString& aText) {
++  NS_ConvertUTF16toUTF8 text(aText);
++  for (char *c = text.BeginWriting(), *end = text.EndWriting(); c < end; c++) {
++    if (static_cast<unsigned char>(*c) < 32 || *c == '|' || *c == '\\') {
++      *c = '_';
++    }
++  }
++  return std::move(text);
++}
++
 +NS_IMETHODIMP
 +nsFilePicker::AppendFilter(const nsAString& aTitle, const nsAString& aFilter) {
++  if (mKindCount == kMaxKinds) {
++    return NS_OK;
++  }
++  nsCString patterns(aFilter.EqualsLiteral("..apps") ? nsCString("*"_ns)
++                                                     : Plain(aFilter));
++  if (patterns.Length() > kMaxPatterns) {
++    const int32_t end = patterns.RFindChar(';', kMaxPatterns);
++    patterns.Truncate(end > 0 ? end : 0);
++  }
++  if (mKindCount++) {
++    mKinds.Append('\n');
++  }
++  mKinds.Append(Plain(aTitle.IsEmpty() ? aFilter : aTitle));
++  mKinds.Append('|');
++  mKinds.Append(patterns);
 +  return NS_OK;
 +}
 +
@@ -6948,14 +7164,15 @@
 +NS_IMETHODIMP
 +nsFilePicker::GetFile(nsIFile** aFile) {
 +  NS_ENSURE_ARG_POINTER(aFile);
-+  *aFile = do_AddRef(mFile).take();
++  *aFile = do_AddRef(mFiles.SafeObjectAt(0)).take();
 +  return NS_OK;
 +}
 +
 +NS_IMETHODIMP
 +nsFilePicker::GetFileURL(nsIURI** aFileURL) {
 +  *aFileURL = nullptr;
-+  return mFile ? NS_NewFileURI(aFileURL, mFile) : NS_OK;
++  nsIFile* file = mFiles.SafeObjectAt(0);
++  return file ? NS_NewFileURI(aFileURL, file) : NS_OK;
 +}
 +
 +NS_IMETHODIMP
@@ -6964,15 +7181,11 @@
 +  if (mMode != modeOpenMultiple) {
 +    return NS_ERROR_FAILURE;
 +  }
-+  nsCOMArray<nsIFile> files;
-+  if (mFile) {
-+    files.AppendObject(mFile);
-+  }
-+  return NS_NewArrayEnumerator(aFiles, files, NS_GET_IID(nsIFile));
++  return NS_NewArrayEnumerator(aFiles, mFiles, NS_GET_IID(nsIFile));
 +}
 --- /dev/null
 +++ b/widget/xevyron/nsFilePicker.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,53 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6984,8 +7197,7 @@
 +#include "nsCOMArray.h"
 +#include "nsString.h"
 +
-+// Asks for a file with /apps/choose, a program of the system. It shows every
-+// file: filters are not known to it. One file at a time can be chosen.
++// Asks for files with /apps/choose, a program of the system.
 +class nsFilePicker final : public nsBaseFilePicker {
 + public:
 +  nsFilePicker() = default;
@@ -7010,10 +7222,15 @@
 +  void InitNative(nsIWidget* aParent, const nsAString& aTitle) override;
 +
 + private:
-+  void Answered(const nsCString& aPath);
++  void Answered(const nsCString& aAnswer, bool aKinds);
++
++  static constexpr uint32_t kMaxKinds = 24;
++  static constexpr uint32_t kMaxPatterns = 4000;
 +
 +  nsCOMPtr<nsIFilePickerShownCallback> mCallback;
-+  nsCOMPtr<nsIFile> mFile;
++  nsCOMArray<nsIFile> mFiles;
++  nsCString mKinds;  // one per line: the name, "|", the patterns
++  uint32_t mKindCount = 0;
 +  nsString mTitle;
 +  nsString mDefault;
 +  nsString mDefaultExtension;
@@ -7378,7 +7595,7 @@
 +#endif  // widget_xevyron_nsWidgetFactory_h
 --- /dev/null
 +++ b/widget/xevyron/nsWindow.cpp
-@@ -0,0 +1,937 @@
+@@ -0,0 +1,961 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -7416,6 +7633,17 @@
 +// The buttons that are held, for all windows. The desktop uses the same bits
 +// as MouseEvent.buttons: 1 left, 2 right, 4 middle.
 +static int sButtons = 0;
++
++// The keys that are held down, as far as anybody knows: one that is released
++// while another program has the focus stays kUnsure. The system repeats the
++// last key after half a second and then all the time, so a key that comes
++// later than that has been pressed anew. Asking only for the focus would not
++// do: a key can stay down while it opens one window after the other.
++enum HeldKey : uint8_t { kUp, kHeld, kUnsure };
++static HeldKey sHeld[256];
++static mozilla::TimeStamp sLastPress;
++static uint8_t sLastKey = 0;
++static constexpr double kRepeatsWithinMs = 700;
 +
 +// The pointer on the screen.
 +static LayoutDeviceIntPoint sPointer;
@@ -8043,6 +8271,11 @@
 +    }
 +    sButtons = 0;
 +    mMayDrag = false;
++    for (HeldKey& key : sHeld) {
++      if (key == kHeld) {
++        key = kUnsure;
++      }
++    }
 +    Rollup(nullptr, false);
 +  }
 +  if (mWidgetListener) {
@@ -8278,10 +8511,18 @@
 +}
 +
 +void nsWindow::OnKey(const xw_event& aEvent) {
-+  static bool sHeld[256];
 +  const uint8_t code = uint8_t(aEvent.code);
-+  const bool repeat = aEvent.down && sHeld[code];
-+  sHeld[code] = aEvent.down;
++  const TimeStamp now = TimeStamp::Now();
++  const bool repeat =
++      aEvent.down &&
++      (sHeld[code] == kHeld ||
++       (sHeld[code] == kUnsure && code == sLastKey &&
++        (now - sLastPress).ToMilliseconds() < kRepeatsWithinMs));
++  sHeld[code] = aEvent.down ? kHeld : kUp;
++  if (aEvent.down) {
++    sLastKey = code;
++    sLastPress = now;
++  }
 +
 +  if (RefPtr<nsDragSession> drag = nsDragSession::Active()) {
 +    if (aEvent.down && aEvent.code == 1) {  // Esc

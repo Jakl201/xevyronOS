@@ -87,6 +87,10 @@ def write_patch():
     """The difference between the copies that edit() has kept and what became of these files"""
     out = []; names = sorted(os.path.join(r, f).replace('\\', '/')[len(HOME + '/orig/'):] for r, _, fs in os.walk(HOME + '/orig') for f in fs)
     if not names: sys.exit('mozilla: no file has been changed; --edit comes first')
+    folders = {}
+    for n in names: folders.setdefault(os.path.dirname(n), []).append(n)
+    for at, known in folders.items(): # a folder in which every file is new is ours: nothing in it may be forgotten
+        if not any(os.path.getsize(HOME + '/orig/' + n) for n in known) and (more := [f.name for f in os.scandir(SRC + '/' + at) if f.is_file() and at + '/' + f.name not in known]) and at.endswith('xevyron'): sys.exit('mozilla: --edit has not been told of %s in %s, which would be missing in the patch' % (', '.join(more), at))
     for n in names: a, b = (open('%s/%s/%s' % (HOME, w, n), encoding='utf-8', newline='').read().splitlines(True) for w in ('orig', 'src')); out += difflib.unified_diff(a, b, 'a/' + n if a else '/dev/null', 'b/' + n)
     text = ''.join(out).encode(); open(OWN + '/mozilla.patch', 'wb').write(text); open(HOME + '/patched', 'w').write(hashlib.sha256(text).hexdigest()); print('mozilla: the patch changes', ', '.join(names))
 
@@ -432,7 +436,7 @@ def make(testing=False):
 
 if __name__ == '__main__':
     if '--unpack' in sys.argv: unpack(sys.argv[sys.argv.index('--unpack') + 1])
-    elif '--edit' in sys.argv: edit(sys.argv[sys.argv.index('--edit') + 1])
+    elif '--edit' in sys.argv: [edit(n) for n in sys.argv[sys.argv.index('--edit') + 1:]]
     elif '--patch' in sys.argv: write_patch()
     elif '--list' in sys.argv: print('\n'.join(s for s, *_ in (Nspr if '--nspr' in sys.argv else Maker)('--test' in sys.argv).sources()))
     elif '--nspr' in sys.argv: make_nspr('--debug' in sys.argv)

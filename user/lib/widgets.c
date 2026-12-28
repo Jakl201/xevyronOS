@@ -419,14 +419,66 @@ int ui_prompt(struct ui *u, const char *title, char *b, size_t cap, const char *
 }
 
 /* ---- file chooser ---- */
+static const char *file_kinds;
+static int *file_kind_now;
+void ui_file_kinds(const char *kinds, int *now) { file_kinds = kinds && *kinds ? kinds : NULL; file_kind_now = now; }
+static bool kind_line(int i, char *name, size_t cap, const char **pat, const char **end) { /* the i-th kind: its name, and where its patterns are */
+    const char *l = file_kinds, *e, *bar = NULL;
+    for (; l && i > 0; i--) { l = strchr(l, '\n'); if (l) l++; }
+    if (!l || !*l) return false;
+    for (e = l; *e && *e != '\n'; e++) if (*e == '|') bar = e;
+    if (!bar) bar = e;
+    size_t n = MIN((size_t)(bar - l), cap - 1);
+    while (n && (l[n] & 0xC0) == 0x80) n--;
+    memcpy(name, l, n);
+    name[n] = 0;
+    for (char *c = name; *c; c++) if ((u8)*c < 32) *c = ' ';
+    *pat = bar < e ? bar + 1 : e;
+    *end = e;
+    return true;
+}
+static char small(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+static bool fits(const char *p, const char *e, const char *s) { /* a pattern with stars; capital letters make no difference */
+    const char *star = NULL, *back = s;
+    if (e - p == 3 && !strncmp(p, "*.*", 3)) return true;
+    while (*s) {
+        if (p < e && *p == '*') { star = ++p; back = s; }
+        else if (p < e && small(*p) == small(*s)) { p++; s++; }
+        else if (star) { p = star; s = ++back; }
+        else return false;
+    }
+    while (p < e && *p == '*') p++;
+    return p == e;
+}
+static bool of_kind(const char *p, const char *e, const char *name) { /* one of the patterns between p and e, which ; or spaces part */
+    bool any = false;
+    while (p < e) {
+        const char *q = p;
+        while (q < e && *q != ';' && *q != ' ') q++;
+        if (q > p) { any = true; if (fits(p, q, name)) return true; }
+        p = q + 1;
+    }
+    return !any;
+}
+static void new_ending(char *name, size_t cap) { /* another kind for a file that is saved: its name gets the ending of that kind, if it has that of one of the others */
+    char k[64];
+    const char *p, *e, *from, *to;
+    char *dot = strrchr(name, '.');
+    bool known = false;
+    if (!dot || dot == name || !kind_line(*file_kind_now, k, sizeof k, &p, &e) || of_kind(p, e, name)) return;
+    for (int i = 0; !known && kind_line(i, k, sizeof k, &from, &to); i++) known = i != *file_kind_now && to - from > 2 && of_kind(from, to, name) && !of_kind(from, to, "x");
+    const char *q = p + 1;
+    while (q < e && *q != ';' && *q != ' ' && *q != '*') q++;
+    if (known && e - p > 2 && p[0] == '*' && p[1] == '.' && *q != '*' && (size_t)(dot - name) + (size_t)(q - p) < cap) { memcpy(dot, p + 1, (size_t)(q - p - 1)); dot[q - p - 1] = 0; }
+}
 int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int kind) {
-    bool save = kind == FILE_SAVE || kind == FILE_SAVE_NEW, folder = kind == FILE_FOLDER;
+    bool save = kind == FILE_SAVE || kind == FILE_SAVE_NEW, folder = kind == FILE_FOLDER, many = kind == FILE_MANY, kinds = file_kinds && file_kind_now && !folder;
     static const struct { const char *sym, *name, *path; } fav[] = {{"house", "Home", "/home"}, {"desktop", "Desktop", "/home/Desktop"}, {"doc", "Documents", "/home/Documents"}, {"download", "Downloads", "/home/Downloads"}, {"photo", "Pictures", "/home/Pictures"}, {"drive", "Xevyron OS", "/"}};
     static char dir[PATH_MAX], name[NAME_MAX + 1], shown[PATH_MAX];
     static struct dirent *ls;
     static struct volumeinfo vol[16];
-    static int n, off, ret, over, nvol;
-    static bool open_;
+    static int n, off, ret, over, nvol, count, last; /* count: how many are chosen; last: where a choice with Shift begins */
+    static bool open_, toomany, *chosen;
     static u64 opened;
     if (!open_) {
         open_ = true;
@@ -440,10 +492,22 @@ int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int k
         if (stat(dir, &st)) strlcpy(dir, "/home", sizeof dir);
         shown[0] = 0;
         off = over = 0;
+        toomany = false;
         nvol = volumes_mine(vol, (int)ARRAY_LEN(vol));
         if (!folder) ui_focus(u, name);
     }
-    if (strcmp(shown, dir)) { free(ls); n = dir_list(dir, &ls, false); strlcpy(shown, dir, sizeof shown); off = 0; }
+    char kname[64] = "";
+    const char *pat = "", *pend = pat;
+    if (kinds && !kind_line(*file_kind_now, kname, sizeof kname, &pat, &pend)) { *file_kind_now = 0; kind_line(0, kname, sizeof kname, &pat, &pend); }
+    if (strcmp(shown, dir)) {
+        free(ls); free(chosen);
+        n = dir_list(dir, &ls, false);
+        if (kinds) { int k = 0; for (int i = 0; i < n; i++) if (ls[i].type == FT_DIR || of_kind(pat, pend, ls[i].name)) ls[k++] = ls[i]; n = n > 0 ? k : n; }
+        chosen = calloc((size_t)MAX(n, 1), sizeof *chosen);
+        count = 0; last = -1;
+        strlcpy(shown, dir, sizeof shown);
+        off = 0;
+    }
     ret = -1;
     int w = MIN(620, u->w - 24), h = MIN(440, u->h - 24);
     bool side = w > 460;
@@ -463,9 +527,15 @@ int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int k
     ui_scroll(u, list, n * 28 + 12, &off);
     u->c.clip = r_and(old, r_inset(list, 2));
     bool ok = false;
+#define MAY(i) (ls[i].type != FT_DIR && !strchr(ls[i].name, '\n')) /* the answer has one path per line */
+    if (many && chosen && u->key && (u->ch == 'a' || u->ch == 'A') && (u->mods & MOD_CTRL)) {
+        for (int i = count = 0; i < n; i++) if ((chosen[i] = MAY(i))) { count++; last = i; }
+        strlcpy(name, count == 1 ? ls[last].name : "", sizeof name);
+        u->key = u->ch = 0;
+    }
     for (int i = MAX(0, off / 28 - 1); i < n && i * 28 - off < list.h; i++) {
         struct rect c = R(list.x + 6, list.y + 6 + i * 28 - off, list.w - 20, 27);
-        bool sel = !strcmp(ls[i].name, name), dull = folder && ls[i].type != FT_DIR;
+        bool sel = many ? chosen && chosen[i] : !strcmp(ls[i].name, name), dull = ls[i].type != FT_DIR && (folder || (many && !MAY(i)));
         char full[PATH_MAX];
         path_join(full, sizeof full, dir, ls[i].name);
         if (sel) g_round(&u->c, c, 7, T.accent);
@@ -473,19 +543,71 @@ int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int k
         g_text_fit(&u->c, F_UI, R(c.x + 34, c.y, c.w - 40, c.h), ls[i].name, sel ? T.on_accent : dull ? T.faint : T.text, -1);
         if (ui_hover(u, c) && u->pressed && !dull) {
             if (ls[i].type == FT_DIR) { if (u->dbl || !save) { strlcpy(dir, full, sizeof dir); shown[0] = 0; break; } }
-            else { strlcpy(name, ls[i].name, sizeof name); ui_focus(u, name); if (u->dbl) ok = true; over = 0; }
+            else if (many && chosen) {
+                bool one = u->mods & MOD_CTRL, range = (u->mods & MOD_SHIFT) && last >= 0;
+                if (!one) for (int k = 0; k < n; k++) chosen[k] = range && k >= MIN(i, last) && k <= MAX(i, last) && MAY(k);
+                if (one) chosen[i] = !chosen[i]; else if (!range) chosen[i] = true;
+                if (!range) last = i;
+                name[0] = 0;
+                for (int k = count = 0; k < n; k++) if (chosen[k] && !count++) strlcpy(name, ls[k].name, sizeof name);
+                if (count > 1) name[0] = 0;
+                ui_focus(u, name);
+                if (u->dbl && !one && !range) ok = true;
+                toomany = false;
+                u->again = true;
+            } else { strlcpy(name, ls[i].name, sizeof name); ui_focus(u, name); if (u->dbl) ok = true; over = 0; }
         }
     }
-    if (n <= 0) g_text_fit(&u->c, F_UI, list, "This folder is empty", T.faint, 0);
+    if (n <= 0) g_text_fit(&u->c, F_UI, list, kinds && of_kind(pat, pend, "") == false ? "No files of this kind" : "This folder is empty", T.faint, 0);
     u->c.clip = old;
-    int f = folder ? 0 : ui_field(u, R(list.x, r.y + r.h - 92, list.w, 32), name, sizeof name, save ? "File name" : "Choose a file");
-    if (f == 1) over = 0;
+    struct rect fr = R(list.x, r.y + r.h - 92, list.w, 32);
+    if (many && count > 1) {
+        char t[40];
+        snprintf(t, sizeof t, "%d files", count);
+        g_round(&u->c, fr, 8, T.fill);
+        g_text_fit(&u->c, F_UI, R(fr.x + 10, fr.y, fr.w - 20, fr.h), t, T.text, -1);
+        if (u->key == KEY_ENTER || u->key == KEY_KPENTER) ok = true;
+    }
+    int f = folder || (many && count > 1) ? 0 : ui_field(u, fr, name, sizeof name, save ? "File name" : many ? "Choose files" : "Choose a file");
+    if (f == 1) { over = 0; toomany = false; if (many && chosen) { memset(chosen, 0, (size_t)MAX(n, 0) * sizeof *chosen); count = 0; } }
     if (f == 2) ok = true;
+    if (kinds && !over && !toomany) {
+        struct rect k = R(r.x + 16, r.y + r.h - 48, MIN(text_w(F_UI, kname) + 44, r.w - 240), 30);
+        g_round(&u->c, k, 15, ui_hover(u, k) ? T.hover : T.fill);
+        g_text_fit(&u->c, F_UI, R(k.x + 14, k.y, k.w - 42, k.h), kname, T.text, -1);
+        sym_draw(&u->c, "chevron.down", (float)(k.x + k.w - 17), (float)k.y + 15, 13, T.muted);
+        if (ui_click(u, k)) ui_popup_open(u, "Kinds of files");
+    }
+    if (kinds && ui_popup(u, "Kinds of files")) {
+        const char *a, *b;
+        for (int i = 0; i < 24 && kind_line(i, kname, sizeof kname, &a, &b); i++) if (ui_command(u, kname, NULL, i == *file_kind_now ? CMD_ON : 0)) {
+            *file_kind_now = i;
+            shown[0] = 0;
+            if (save) { new_ending(name, sizeof name); ui_focus(u, name); } else name[0] = 0;
+        }
+        ui_popup_end(u);
+    }
+    if (toomany) g_text_fit(&u->c, F_SMALL, R(r.x + 20, r.y + r.h - 48, r.w - 250, 30), "These are too many files at once.", T.danger, -1);
     if (over) g_text_fit(&u->c, F_SMALL, R(r.x + 20, r.y + r.h - 48, r.w - 250, 30), "This file exists. Save again to replace it.", T.danger, -1);
-    if (ui_button2(u, R(r.x + r.w - 108, r.y + r.h - 48, 92, 30), folder ? "Choose" : save ? "Save" : "Open", BTN_PRIMARY, folder || *name)) ok = true;
+    if (ui_button2(u, R(r.x + r.w - 108, r.y + r.h - 48, 92, 30), folder ? "Choose" : save ? "Save" : "Open", BTN_PRIMARY, folder || *name || (many && count > 1))) ok = true;
     if (ui_button(u, R(r.x + r.w - 208, r.y + r.h - 48, 92, 30), "Cancel") || u->key == KEY_ESC) ret = 0;
     if (plain && u->now - opened < 550) ok = false; /* another program has opened this: a click or a key that was meant for something else chooses nothing */
     if (ok && folder) { strlcpy(path, dir, cap); ret = 1; }
+    else if (ok && many && count > 1) {
+        size_t at = 0, left = cap;
+        char full[PATH_MAX];
+        for (int i = 0; i < n && !toomany; i++) if (chosen[i]) {
+            path_join(full, sizeof full, dir, ls[i].name);
+            size_t k = strlen(full);
+            if (k + 2 > left) { toomany = true; break; }
+            if (at) { path[at++] = '\n'; left--; }
+            memcpy(path + at, full, k + 1);
+            at += k; left -= k;
+        }
+        if (!toomany) ret = 1;
+        u->again = true;
+    }
+#undef MAY
     else if (ok && *name) {
         char full[PATH_MAX];
         struct stat st;
@@ -497,6 +619,102 @@ int ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int k
         u->again = true;
     }
     if (strcmp(shown, dir)) u->again = true;
+    if (ret >= 0) open_ = false;
+    ui_sheet_end(u, ret >= 0);
+    return ret;
+}
+
+/* ---- colours ---- */
+static u32 hsv(float h, float s, float v) {
+    float k = h * 6, f = k - (float)(int)k, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f)), r, g, b;
+    switch ((int)k % 6) { case 0: r = v; g = t; b = p; break; case 1: r = q; g = v; b = p; break; case 2: r = p; g = v; b = t; break; case 3: r = p; g = q; b = v; break; case 4: r = t; g = p; b = v; break; default: r = v; g = p; b = q; }
+    return 0xFF000000 | (u32)(r * 255 + .5f) << 16 | (u32)(g * 255 + .5f) << 8 | (u32)(b * 255 + .5f);
+}
+bool ui_colors(struct ui *u, struct rect r, u32 *col) {
+    static struct canvas field, strip;
+    static float h = .58f, s = .9f, v = 1, made = -1;
+    static u32 mine;
+    struct rect f = R(r.x, r.y, r.w, r.h - 26), b = R(r.x, r.y + r.h - 14, r.w, 14);
+    u32 before = *col;
+    if (mine != *col) { /* chosen elsewhere: find it */
+        float R_ = (float)(*col >> 16 & 255) / 255, G = (float)(*col >> 8 & 255) / 255, B = (float)(*col & 255) / 255, hi = MAX(R_, MAX(G, B)), lo = MIN(R_, MIN(G, B)), d = hi - lo;
+        v = hi; s = hi > 0 ? d / hi : 0;
+        if (d > 0) { h = hi == R_ ? (G - B) / d / 6 : hi == G ? (B - R_) / d / 6 + 1.f / 3 : (R_ - G) / d / 6 + 2.f / 3; if (h < 0) h += 1; }
+        mine = *col;
+    }
+    if (field.w != f.w || field.h != f.h) {
+        canvas_free(&field); canvas_free(&strip);
+        field = canvas_new(f.w, f.h); strip = canvas_new(b.w, b.h);
+        made = -1;
+        for (int i = 0; i < b.w; i++) g_fill(&strip, R(i, 0, 1, b.h), hsv((float)i / (float)b.w, 1, 1));
+    }
+    if (u->pressed && ui_hover(u, f)) u->active = (u64)&field;
+    if (u->pressed && ui_hover(u, r_inset(b, -4))) u->active = (u64)&strip;
+    if (u->down && u->active == (u64)&field) { s = CLAMP((float)(u->mx - f.x) / (float)f.w, 0.f, 1.f); v = 1 - CLAMP((float)(u->my - f.y) / (float)f.h, 0.f, 1.f); mine = *col = hsv(h, s, v); }
+    if (u->down && u->active == (u64)&strip) { h = CLAMP((float)(u->mx - b.x) / (float)b.w, 0.f, .999f); mine = *col = hsv(h, s, v); }
+    if (made != h) { made = h; for (int i = 0; i < f.w; i++) g_vgrad(&field, R(i, 0, 1, f.h), hsv(h, (float)i / (float)(f.w - 1), 1), 0xFF000000); }
+    g_over_round(&u->c, f, 9, f.x, f.y, &field, R(0, 0, f.w, f.h), 255);
+    g_over_round(&u->c, b, 7, b.x, b.y, &strip, R(0, 0, b.w, b.h), 255);
+    g_note(&u->c, f, ":shades", -1);
+    g_note(&u->c, b, ":hues", -1);
+    g_disc(&u->c, (float)f.x + s * (float)f.w, (float)f.y + (1 - v) * (float)f.h, 8, 0xFFFFFFFF); g_disc(&u->c, (float)f.x + s * (float)f.w, (float)f.y + (1 - v) * (float)f.h, 6, *col);
+    g_disc(&u->c, (float)b.x + h * (float)b.w, (float)b.y + 7, 9, 0xFFFFFFFF); g_disc(&u->c, (float)b.x + h * (float)b.w, (float)b.y + 7, 7, hsv(h, 1, 1));
+    return *col != before;
+}
+static bool hex_color(const char *s, u32 *col) { /* #rrggbb or #rgb, also without the sign */
+    u32 v = 0;
+    int n = 0;
+    if (*s == '#') s++;
+    for (; s[n]; n++) {
+        char c = small(s[n]);
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (d < 0 || n == 6) return false;
+        v = v << 4 | (u32)d;
+    }
+    if (n == 3) v = (v & 0xF00) * 0x1100 | (v & 0xF0) * 0x110 | (v & 15) * 0x11;
+    else if (n != 6) return false;
+    *col = 0xFF000000 | v;
+    return true;
+}
+int ui_colordialog(struct ui *u, const char *title, u32 *col, const u32 *offer, int n) {
+    static const u32 usual[] = {0xFF000000, 0xFF48484A, 0xFF8E8E93, 0xFFC7C7CC, 0xFFFFFFFF, 0xFF8B5A35, 0xFFE5342B, 0xFFFF9500, 0xFFFFCC00, 0xFF34C759, 0xFF00A99D, 0xFF32ADE6, 0xFF0A7AFF, 0xFF1E3A8A, 0xFF5E5CE6, 0xFFAF52DE, 0xFFFF2D78, 0xFFFFC2D1, 0xFFC8E6C9, 0xFFBBDEFB};
+    static bool open_;
+    static u32 now, first;
+    static char hex[16];
+    static u64 opened;
+    if (!offer || n <= 0) { offer = usual; n = (int)ARRAY_LEN(usual); }
+    n = MIN(n, 20);
+    int ret = -1, rows = (n + 9) / 10;
+    u32 shown = now;
+    if (!open_) { open_ = true; opened = u->now; now = first = *col | 0xFF000000; shown = ~now; ui_focus(u, hex); }
+    struct rect r = ui_sheet(u, 320, 330 + rows * 28);
+    g_text_fit(&u->c, F_BOLD, R(r.x + 20, r.y + 12, r.w - 40, 32), title, T.text, -1);
+    ui_colors(u, R(r.x + 20, r.y + 52, r.w - 40, 170), &now);
+    int y = r.y + 234;
+    for (int i = 0; i < n; i++) {
+        struct rect c = R(r.x + 20 + i % 10 * 28, y + i / 10 * 28, 28, 28);
+        float X = (float)c.x + 14, Y = (float)c.y + 14;
+        u32 one = offer[i] | 0xFF000000;
+        if (one == now) g_ring(&u->c, X, Y, 12, 1.5f, T.text); else if (ui_hover(u, c)) g_ring(&u->c, X, Y, 12, 1.5f, T.faint);
+        g_disc(&u->c, X, Y, 9.7f, T.dark ? 0x40FFFFFF : 0x28000000); g_disc(&u->c, X, Y, 9, one);
+        if (g_readout) { char t[20]; snprintf(t, sizeof t, ":colour %06X", one & 0xFFFFFF); g_note(&u->c, c, t, -1); }
+        if (ui_click(u, c)) now = one;
+    }
+    y += rows * 28 + 10;
+    g_round(&u->c, R(r.x + 20, y, 72, 32), 8, now); /* the new colour beside the old one */
+    g_round(&u->c, R(r.x + 98, y, 32, 32), 8, first);
+    g_round_border(&u->c, R(r.x + 20, y, 72, 32), 8, T.line);
+    g_round_border(&u->c, R(r.x + 98, y, 32, 32), 8, T.line);
+    if (ui_click(u, R(r.x + 98, y, 32, 32))) now = first;
+    if (now != shown) { snprintf(hex, sizeof hex, "#%06X", now & 0xFFFFFF); ui_focus(u, hex); ui_select(0, (int)strlen(hex)); }
+    int f = ui_field(u, R(r.x + 142, y, r.w - 162, 32), hex, sizeof hex, "#RRGGBB");
+    u32 typed;
+    bool good = hex_color(hex, &typed), ok = f == 2 || u->key == KEY_ENTER || u->key == KEY_KPENTER;
+    if (f == 1 && good) { now = typed; u->again = true; }
+    if (ui_button2(u, R(r.x + r.w - 108, r.y + r.h - 46, 92, 30), "Choose", BTN_PRIMARY, good)) ok = true;
+    if (ui_button(u, R(r.x + r.w - 208, r.y + r.h - 46, 92, 30), "Cancel") || u->key == KEY_ESC) ret = 0;
+    if (plain && u->now - opened < 550) ok = false; /* as in ui_filedialog */
+    if (ok && good) { *col = now; ret = 1; }
     if (ret >= 0) open_ = false;
     ui_sheet_end(u, ret >= 0);
     return ret;

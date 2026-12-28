@@ -71,7 +71,7 @@ Coordinates are pixels from the upper left corner of the window. The window has 
 | Controls | `ui_button`, `ui_button2`, `ui_switch`, `ui_slider`, `ui_segmented`, `ui_tool` with `ui_capsule` |
 | Text | `ui_field`, `ui_search`, `ui_secret`, `ui_text` (wrapped), `ui_code` |
 | Lists | draw the lines yourself, `ui_click(u, r)` for each, `ui_scroll` at the end |
-| Questions | `ui_dialog`, `ui_prompt`, `ui_filedialog` (a file to open or to save, or a folder), `ui_sheet`: call them in every frame while they are open |
+| Questions | `ui_dialog`, `ui_prompt`, `ui_filedialog` (a file to open or to save, several files, or a folder; `ui_file_kinds` says which kinds of files it shows), `ui_colordialog`, `ui_sheet`: call them in every frame while they are open |
 | Menus | `ui_menu`, `ui_command`, `ui_separator`, `ui_submenu`; `ui_popup_open` and `ui_popup` for a context menu |
 | Movement | `ui_anim` returns a value on its way to another one |
 | Files dropped on the window | `.on_drop` |
@@ -111,7 +111,17 @@ int main(void) {
 
 The window appears with its first picture. The memory of the picture is shared with the desktop, so only `xw_present` says when it may be read. `xw_popup` makes menus and hints, `xw_clip_get` and `xw_clip_set` reach the clipboard. Every function may be called from every thread. There is no menu in the menu bar, and `windows -l` cannot tell what such a window shows.
 
-A program without the toolkit asks for a file with `/apps/choose [open|save|folder] [PATH] [TITLE]`. The answer is on its standard output, and its result is 0, or 1 if nothing was chosen.
+A program without the toolkit, or a script, asks with `/apps/choose`. The answer is on its standard output, and its result is 0, or 1 if nothing was chosen.
+
+```sh
+/apps/choose open                                  # a file; also: save, folder
+/apps/choose save /home/Documents/plan.txt         # with a name to begin with
+/apps/choose many /home/Pictures/ "Which Pictures" # several files, one path per line
+/apps/choose many "" "" "Pictures|*.png;*.jpg\nEvery File|*" 0
+/apps/choose color "#336699" "Background"          # a colour, as #rrggbb
+```
+
+The fourth argument names the kinds of files among which the user can choose, the fifth the one to begin with, counted from 0. Then the answer has one line more, the first: the number of the kind that was shown at the end. For a colour the fourth argument holds the colours to offer, `"#112233 #aabbcc"`.
 
 ## Drawing
 

@@ -128,8 +128,11 @@ int  ui_text(struct ui *u, int font, struct rect r, const char *s, u32 col, bool
 /* Modal sheets. ui_dialog returns -1 while open, otherwise the button index; buttons[0] is the default one. */
 int  ui_dialog(struct ui *u, const char *icon, const char *title, const char *text, const char *const *buttons, int n);
 int  ui_prompt(struct ui *u, const char *title, char *buf, size_t cap, const char *const *ok_cancel, bool first);
-enum { FILE_OPEN, FILE_SAVE, FILE_FOLDER, FILE_SAVE_NEW };          /* SAVE_NEW asks before it replaces any file, SAVE not for the one in path */
+enum { FILE_OPEN, FILE_SAVE, FILE_FOLDER, FILE_SAVE_NEW, FILE_MANY }; /* SAVE_NEW asks before it replaces any file, SAVE not for the one in path; MANY: path becomes a list with one path per line, see next_path() */
 int  ui_filedialog(struct ui *u, const char *title, char *path, size_t cap, int kind); /* -1 open, 0 cancelled, 1 accepted */
+void ui_file_kinds(const char *kinds, int *now);                    /* for the dialogs that follow: which files they show. One kind per line, "Pictures|*.png;*.jpg"; now: the one that is shown, the user may change it. NULL: every file */
+bool ui_colors(struct ui *u, struct rect r, u32 *col);              /* a field and a strip to choose from all colours; true while it changes */
+int  ui_colordialog(struct ui *u, const char *title, u32 *col, const u32 *offer, int n); /* like ui_filedialog; offer: up to 20 colours to choose from, NULL: the usual ones */
 void ui_sheet_plain(bool on);                                       /* sheets without a frame of their own, for a window that holds nothing else */
 struct rect ui_sheet(struct ui *u, int w, int h);            /* an own sheet: call in every frame while it is open, draw into the result, */
 void ui_sheet_end(struct ui *u, bool done);                  /* and end it with this */

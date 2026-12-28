@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.23 (2026-12-28)
+
+Choosing several files, kinds of files, and colors: for programs of the system, for scripts, and for Vulpes, the browser made from the source of Firefox. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Several files at once** in the dialog for files: `Ctrl` adds one or takes it away, `Shift` takes all in between, `Ctrl+A` every file of the folder. For programs `FILE_MANY`, for scripts `/apps/choose many`.
+- **Kinds of files** in the same dialog, with a menu to switch between them. A name under which something is saved gets the ending of the new kind. For programs `ui_file_kinds`.
+- **A dialog for colors**, with a field, a strip, colors to pick, and a place to type `#rrggbb`. For programs `ui_colordialog` and `ui_colors`, for scripts `/apps/choose color`.
+- **In Vulpes** pages can ask for several files, for kinds of files, and for a color; "Save Page As" offers the page, only its text, or everything that belongs to it.
+
+### Fixed
+
+- A choice from a menu that a dialog had opened was thrown away. No program had such a menu so far.
+- In Vulpes a key that was let go while a dialog was open did nothing the next time: after "Save Page As" with `Ctrl+S`, the second `Ctrl+S` had no effect.
+
+Programs made for older versions run unchanged, and `/apps/choose` answers them as before.
+
 ## 0.22 (2026-12-27)
 
 Letters from most of the world: in the system Greek and Cyrillic, in Vulpes, the browser made from the source of Firefox, 26 writing systems and emoji. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.

@@ -1,13 +1,15 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>Input</title><!-- The page of the group firefox_windows: it says on the standard output what arrives. -->
 <style>body{margin:0;font:16px sans-serif;height:3000px}body>*{position:absolute;box-sizing:border-box;margin:0}#a{left:20px;top:20px;width:200px;height:100px;background:#c33}#a:hover{background:#3c3}
-#t{left:260px;top:20px;width:300px;height:30px}#s{left:260px;top:80px;width:160px;height:30px}#l{left:20px;top:140px;cursor:pointer}#d,#o{top:200px;height:60px;color:#fff}#d{left:20px;width:120px;background:#36c}#o{left:260px;width:300px;background:#555}#f{left:20px;top:300px;width:300px;height:30px}</style></head><body>
-<div id="a"></div><input id="t"><select id="s"><option>one<option>two<option>three</select><a id="l" href="#x" title="A hint for the link">a link</a><div id="d" draggable="true">drag me</div><div id="o">drop here</div><input id="f" type="file"><script>
+#t{left:260px;top:20px;width:300px;height:30px}#s{left:260px;top:80px;width:160px;height:30px}#l{left:20px;top:140px;cursor:pointer}#d,#o{top:200px;height:60px;color:#fff}#d{left:20px;width:120px;background:#36c}#o{left:260px;width:300px;background:#555}#f{left:20px;top:300px;width:300px;height:30px}#m{left:20px;top:340px;width:300px;height:30px}#c{left:340px;top:340px;width:100px;height:30px}</style></head><body>
+<div id="a"></div><input id="t"><select id="s"><option>one<option>two<option>three</select><a id="l" href="#x" title="A hint for the link">a link</a><div id="d" draggable="true">drag me</div><div id="o">drop here</div><input id="f" type="file"><input id="m" type="file" multiple accept="image/*,.no|te,.a&#10;Own,.note"><input id="c" type="color" value="#336699" list="cs"><datalist id="cs"><option value="#112233"><option value="#aabbcc"></datalist><script>
 const $ = i => document.getElementById(i), say = x => dump('SAID ' + x + '\n'), on = (e, f, of = document) => of.addEventListener(e, f);
 for (const e of ['mousedown', 'mouseup', 'dblclick', 'contextmenu']) on(e, x => say(`${e} ${x.button} ${x.buttons} ${x.clientX},${x.clientY}`));
-on('keydown', x => say(`key ${x.key} ${x.code} ${x.ctrlKey ? 'C' : ''}${x.shiftKey ? 'S' : ''}${x.altKey ? 'A' : ''}`)); on('input', x => x.target.type == 'file' || say(`value ${x.target.value}`));
+on('keydown', x => say(`key ${x.key} ${x.code} ${x.ctrlKey ? 'C' : ''}${x.shiftKey ? 'S' : ''}${x.altKey ? 'A' : ''}`)); on('input', x => ['file', 'color'].includes(x.target.type) || say(`value ${x.target.value}`));
 on('scroll', () => say(`scroll ${Math.round(scrollY)}`)); on('resize', () => say(`size ${innerWidth}x${innerHeight}`), window); on('focus', () => say('focus'), window); on('blur', () => say('blur'), window);
 $('d').ondragstart = x => { x.dataTransfer.setData('text/plain', 'cargo'); x.dataTransfer.effectAllowed = 'copyMove'; }; $('d').ondragend = x => say(`dragend ${x.dataTransfer.dropEffect}`);
 $('o').ondragover = x => x.preventDefault(); $('o').ondrop = x => { x.preventDefault(); say(`drop ${x.dataTransfer.getData('text/plain')}`); };
 $('f').onchange = async x => { const f = x.target.files[0]; say(`file ${f.name} ${await f.text()}`); }; $('f').oncancel = () => say('no file');
+$('m').onchange = async x => say(`files ${(await Promise.all([...x.target.files].map(async f => f.name + '=' + await f.text()))).join(' ')}`); $('m').oncancel = () => say('no files');
+for (const e of ['input', 'change']) $('c').addEventListener(e, x => say(`color ${e} ${x.target.value}`));
 on('load', () => say(`ready ${innerWidth}x${innerHeight}`), window);
 </script></body></html>

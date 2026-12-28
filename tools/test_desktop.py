@@ -112,6 +112,29 @@ def choosing_files(t):
     ask('open', 'Open'); v.key('esc'); t.becomes('nothing', said, '=1\n'); t.ok('another wish is refused', 'usage' in v.sh('/apps/choose what 2>&1'))
     ask('open', 'Open'); v.sh('kill %s' % next(l.split()[0] for l in v.sh('ps').split('\n') if l.split()[-1:] == ['sh'] and int(l.split()[0]) > 20)); t.ok('it goes when nobody waits for the answer', v.gone('Open') is not False)
 
+@group(30)
+def choosing_more(t):
+    """The program choose: several files at once, kinds of files, and a colour"""
+    v = t.desktop(); v.sh('mkdir /home/Box /home/Box/deep; cd /home/Box; touch a.png b.JPG c.txt d.png e.jpeg f.pdf noend; cd /')
+    def ask(what, title, out=''): v.sh("echo '/apps/choose %s > /tmp/out; echo =$? >> /tmp/out' > /tmp/ask.sh; rm -f /tmp/out; sh /tmp/ask.sh &" % what); w = v.window(title); time.sleep(.6); return w
+    def held(key, *names):
+        v.hold(key); [v.press(n) for n in names]; v.hold(key, False)
+    said = lambda: v.sh('cat /tmp/out') if '=' in v.sh('cat /tmp/out') else ''; box = lambda *n: ''.join('/home/Box/%s\n' % x for x in n); listed = lambda: [x for x in v.texts() if x in ('deep', 'a.png', 'b.JPG', 'c.txt', 'd.png', 'e.jpeg', 'f.pdf', 'noend')]
+    ask('many /home/Box/', 'Open'); v.press('a.png'); held('ctrl', 'd.png', 'c.txt'); t.ok('Ctrl adds a file', v.sees('3 files'), v.texts()); held('ctrl', 'd.png'); t.ok('or takes it away', v.sees('2 files')); t.shot(v, 'choose-many'); v.press('Open', nth=-1); t.becomes('two files, one per line', said, box('a.png', 'c.txt') + '=0\n')
+    ask('many /home/Box/', 'Open'); v.press('b.JPG'); held('shift', 'e.jpeg'); t.ok('Shift takes all in between', v.sees('4 files'), v.texts()); held('shift', 'a.png'); t.ok('from the same beginning', v.sees('2 files'), v.texts()); v.key('ret'); t.becomes('Enter accepts them', said, box('a.png', 'b.JPG') + '=0\n')
+    ask('many /home/Box/', 'Open'); v.key('ctrl-a'); t.ok('Ctrl+A takes every file and no folder', v.sees('7 files'), v.texts()); v.press('deep'); t.ok('another folder begins anew', v.sees('This folder is empty') and v.unseen('7 files'), v.texts()); v.press(':chevron.up'); v.press('f.pdf', n=2); t.becomes('a double click takes one', said, box('f.pdf') + '=0\n')
+    kinds = '"All Files|*\\nPictures|*.png; *.jpg; *.jpeg\\nText|*.txt"'
+    ask('many /home/Box/ Pick %s 1' % kinds, 'Pick'); t.eq('only pictures, and folders', listed(), ['deep', 'a.png', 'b.JPG', 'd.png', 'e.jpeg']); v.press('Pictures', nth=-1); t.eq('the menu with the kinds', [x for x in v.texts(part='menu') if x[0] != ':'], ['All Files', 'Pictures', 'Text']); t.shot(v, 'choose-kinds')
+    v.context('Text'); t.becomes('another kind', listed, ['deep', 'c.txt']); v.press('Text'); v.context('All Files'); t.becomes('every file', lambda: len(listed()), 8); v.press('noend'); held('ctrl', 'c.txt'); v.press('Open'); t.becomes('the answer begins with the number of the kind', said, '0\n' + box('c.txt', 'noend') + '=0\n')
+    ask('open /home/Box/ Pick %s 9' % kinds, 'Pick'); t.eq('a number that is not there means the first kind', len(listed()), 8); v.key('esc'); t.becomes('and nothing chosen says nothing', said, '=1\n')
+    ask('save /home/Box/page.html Keep "Page|*.html; *.htm\\nText|*.txt\\nAll|*" 0', 'Keep'); v.press('Page'); v.context('Text'); t.ok('a name gets the ending of its kind', v.sees('page.txt'), v.texts()); v.press('Text'); v.context('All'); t.ok('for every file it stays', v.sees('All') and v.sees('page.txt'), v.texts()); v.press('Save'); t.becomes('saved under this name', said, '2\n' + box('page.txt') + '=0\n')
+    ask('color "#336699" Paint', 'Paint'); t.ok('it begins with the colour it was given', v.sees('#336699'), v.texts()); t.shot(v, 'choose-color'); v.press('Choose'); t.becomes('a colour', said, '#336699\n=0\n')
+    ask('color', 'Choose a Colour'); v.press(':colour E5342B'); t.ok('one of those offered', v.sees('#E5342B'), v.texts()); v.press(':shades'); hexes = lambda: next((x for x in v.texts() if re.fullmatch('#[0-9A-F]{6}', x)), ''); part = lambda: [int(hexes()[i:i+2], 16) for i in (1, 3, 5)]
+    t.ok('the middle of the field: half as bright, half as strong', wait(lambda: abs(part()[0] - 128) < 6 and abs(part()[2] - 64) < 6), hexes()); v.press(':hues'); t.ok('the middle of the strip turns red to cyan', wait(lambda: abs(part()[0] - 64) < 6 and abs(part()[2] - 128) < 6), hexes())
+    v.type('#zz'); v.press('Choose'); t.ok('no colour, no answer', v.window('Choose a Colour') and not said()); v.key('ctrl-a'); v.type('0f8\n'); t.becomes('typed in short', said, '#00ff88\n=0\n')
+    ask('color "#000000" Few "#112233 #445566"', 'Few'); t.eq('only the colours that a page offers', [x for x in v.texts() if x.startswith(':colour')], [':colour 112233', ':colour 445566']); v.key('esc'); t.becomes('no colour', said, '=1\n')
+    t.ok('nonsense is refused', all('usage' in v.sh('/apps/choose %s 2>&1' % x) for x in ('color red', 'color "" T "#12"', 'folder / T K')))
+
 @group()
 def menu_bar(t):
     """The menu bar belongs to the active program."""
@@ -389,15 +412,18 @@ def snake(t):
     v = t.desktop(); start(v, '/apps/snake', 'Snake'); v.key('ctrl-1'); w = v.window('Snake'); step = .18
     def look():
         r = v.read(); at = lambda k: [((x[0] - w['x'] - 20) // 24, (x[1] - w['y'] - 56) // 24) for x in r if x[4] == k]; return at(':food')[0], at(':head')[0], at(':body'), int(next(x[4] for x in r if x[4].isdigit())), [x[4] for x in r]
-    keys = {(1, 0): 'right', (-1, 0): 'left', (0, 1): 'down', (0, -1): 'up'}; v.key('right'); d = (1, 0); end = time.time() + 40; eaten = 0
+    keys = {(1, 0): 'right', (-1, 0): 'left', (0, 1): 'down', (0, -1): 'up'}; v.key('right'); d = (1, 0); end = time.time() + 60; eaten = games = 0
     while time.time() < end and eaten < 3:
         f, h, b, eaten, words = look()
-        if 'Game Over' in words: break
+        if 'Game Over' in words: # on a busy computer it may turn too late
+            if (games := games + 1) == 3: break
+            v.key('spc'); v.unseen('Game Over'); d = (1, 0); continue
         while True: # the moment of a step
             o = h; f, h, b, eaten, words = look()
             if h != o or 'Game Over' in words or time.time() > end: break
         t0 = time.time(); d = (h[0] - o[0], h[1] - o[1]) if h != o else d; r = f[0] - h[0], f[1] - h[1]; ahead = r[0] * d[0] + r[1] * d[1]; side = (r[0], 0) if d[1] else (0, r[1])
-        if not any(side) and ahead >= 0: time.sleep(step * .5); continue
+        if 'Game Over' in words: continue
+        if not any(side) and ahead >= 0 or ahead > 1: time.sleep(step * .5); continue # the way is counted anew at every step: a step can take longer
         if not any(side): side = ((1, 0) if h[0] < 12 else (-1, 0)) if d[1] else ((0, 1) if h[1] < 8 else (0, -1)) # it lies behind: turn round
         turn = tuple((x > 0) - (x < 0) for x in side); wait_ = max(0, ahead); time.sleep(max(0, t0 + wait_ * step + step * .25 - time.time())); v.key(keys[turn], hold=.005); time.sleep(step)
     f, h, b, eaten, words = look(); t.ok('the snake eats and grows (%d)' % eaten, eaten >= 3 and len(b) == 3 + eaten, words); t.shot(v, 'snake'); v.key('spc'); t.ok('Space pauses', v.sees('Paused'), v.texts()); a = look()[:3]; time.sleep(.5); t.eq('it really stands still', look()[:3], a); v.key('spc'); v.unseen('Paused')

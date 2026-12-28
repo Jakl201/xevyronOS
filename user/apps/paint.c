@@ -181,37 +181,13 @@ static void paste(void) {
 }
 
 /* ---- colours ---- */
-static u32 hsv(float h, float s, float v) {
-    float k = h * 6, f = k - (float)(int)k, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f)), r, g, b;
-    switch ((int)k % 6) { case 0: r = v; g = t; b = p; break; case 1: r = q; g = v; b = p; break; case 2: r = p; g = v; b = t; break; case 3: r = p; g = q; b = v; break; case 4: r = t; g = p; b = v; break; default: r = v; g = p; b = q; }
-    return 0xFF000000 | (u32)(r * 255 + .5f) << 16 | (u32)(g * 255 + .5f) << 8 | (u32)(b * 255 + .5f);
-}
 static void picker(struct ui *u, struct rect r) {
-    static struct canvas field, strip;
-    static float h = .58f, s = .9f, v = 1, made = -1;
-    static u32 mine;
-    struct rect f = R(r.x + 14, r.y + 14, 212, 124), b = R(f.x, f.y + 136, 212, 14);
-    if (mine != col) { /* chosen elsewhere: find it */
-        float R_ = (float)(col >> 16 & 255) / 255, G = (float)(col >> 8 & 255) / 255, B = (float)(col & 255) / 255, hi = MAX(R_, MAX(G, B)), lo = MIN(R_, MIN(G, B)), d = hi - lo;
-        v = hi; s = hi > 0 ? d / hi : 0;
-        if (d > 0) { h = hi == R_ ? (G - B) / d / 6 : hi == G ? (B - R_) / d / 6 + 1.f / 3 : (R_ - G) / d / 6 + 2.f / 3; if (h < 0) h += 1; }
-        mine = col;
-    }
-    if (!strip.px) { strip = canvas_new(b.w, b.h); for (int i = 0; i < b.w; i++) g_fill(&strip, R(i, 0, 1, b.h), hsv((float)i / (float)b.w, 1, 1)); }
-    if (made != h) { if (!field.px) field = canvas_new(f.w, f.h); made = h; for (int i = 0; i < f.w; i++) g_vgrad(&field, R(i, 0, 1, f.h), hsv(h, (float)i / (float)(f.w - 1), 1), 0xFF000000); }
+    char t[16];
     g_shadow(&u->c, r, 20, 26, 6, T.dark ? 130 : 60);
     g_glass(&u->c, r, 20, GLASS_MENU, T.dark);
-    g_over_round(&u->c, f, 9, f.x, f.y, &field, R(0, 0, f.w, f.h), 255);
-    g_over_round(&u->c, b, 7, b.x, b.y, &strip, R(0, 0, b.w, b.h), 255);
-    if (u->pressed && ui_hover(u, f)) u->active = (u64)&field;
-    if (u->pressed && ui_hover(u, r_inset(b, -4))) u->active = (u64)&strip;
-    if (u->down && u->active == (u64)&field) { s = CLAMP((float)(u->mx - f.x) / (float)f.w, 0.f, 1.f); v = 1 - CLAMP((float)(u->my - f.y) / (float)f.h, 0.f, 1.f); mine = col = hsv(h, s, v); }
-    if (u->down && u->active == (u64)&strip) { h = CLAMP((float)(u->mx - b.x) / (float)b.w, 0.f, .999f); mine = col = hsv(h, s, v); }
-    g_disc(&u->c, (float)f.x + s * (float)f.w, (float)f.y + (1 - v) * (float)f.h, 8, 0xFFFFFFFF); g_disc(&u->c, (float)f.x + s * (float)f.w, (float)f.y + (1 - v) * (float)f.h, 6, col);
-    g_disc(&u->c, (float)b.x + h * (float)b.w, (float)b.y + 7, 9, 0xFFFFFFFF); g_disc(&u->c, (float)b.x + h * (float)b.w, (float)b.y + 7, 7, hsv(h, 1, 1));
-    char t[16];
+    ui_colors(u, R(r.x + 14, r.y + 14, 212, 150), &col);
     snprintf(t, sizeof t, "#%06X", col & 0xFFFFFF);
-    g_text_fit(&u->c, F_SMALL, R(r.x, b.y + 20, r.w, 18), t, T.muted, 0);
+    g_text_fit(&u->c, F_SMALL, R(r.x, r.y + 170, r.w, 18), t, T.muted, 0);
 }
 
 /* ---- window ---- */

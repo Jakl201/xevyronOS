@@ -83,7 +83,7 @@ void notify(const char *title, const char *body) {
  * flags digit (CMD_*), label, tab, shortcut. The desktop shows them; a choice comes back as a hash of menu and entry. */
 struct script { char s[4096]; size_t n; };
 static struct script bar, bar_sent, pop;
-static struct { char menu[48], id[24]; int depth, x, y; bool in_popup, open, fresh; } M;
+static struct { char menu[48], id[24]; int depth, x, y; bool in_popup, open, fresh, sheet; } M; /* sheet: the popup belongs to the sheet that is open */
 static u32 picked[2];
 
 u32 menu_hash(const char *a, const char *b) {
@@ -135,7 +135,7 @@ void ui_edit_commands(struct ui *u) {
     }
 }
 void ui_edit_menu(struct ui *u) { ui_menu(u, "Edit"); ui_edit_commands(u); }
-void ui_popup_open(struct ui *u, const char *id) { strlcpy(M.id, id, sizeof M.id); M.open = M.fresh = true; M.x = u->mx; M.y = u->my; u->again = true; }
+void ui_popup_open(struct ui *u, const char *id) { strlcpy(M.id, id, sizeof M.id); M.open = M.fresh = true; M.sheet = sheet_open(u); M.x = u->mx; M.y = u->my; u->again = true; }
 bool ui_popup(struct ui *u, const char *id) {
     if (!M.open || strcmp(M.id, id) || (!M.fresh && !picked[1])) return false; /* only to send the entries and to deliver a choice */
     M.in_popup = true;
@@ -280,7 +280,7 @@ static bool handle(struct msg *m, int *rw, int *rh) {
     case GUI_FOCUS: U.focused = m->d[1]; redraw = true; return false;
     case GUI_THEME: theme_load(); redraw = true; return false;
     case GUI_COMMAND:
-        if (sheet_open(&U)) return false;
+        if (sheet_open(&U) && !(m->d[1] == 1 && M.sheet)) return false;
         if (m->d[1] == 1 && !m->d[2]) { M.open = false; return false; }
         picked[m->d[1] & 1] = (u32)m->d[2];
         return true;
