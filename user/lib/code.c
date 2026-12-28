@@ -330,6 +330,22 @@ void code_find_selection(struct code *d) {
     d->finding = true;
     if (n && n < 100 && !memchr(d->t + a, '\n', (size_t)n)) { memcpy(d->find, d->t + a, (size_t)n); d->find[n] = 0; }
 }
+/* Text that was dropped at p. What comes from the selection of this very text moves there; with Ctrl it is copied. */
+static void drop_text(struct code *d, struct ui *u, int p) {
+    const char *s = u->dropped;
+    int n = (int)strlen(s), a = MIN(d->cur, d->anchor), k = ABS(d->cur - d->anchor);
+    bool own = d->lent && n == k && !memcmp(d->t + a, s, (size_t)n);
+    u->dropped = NULL;
+    d->lent = false;
+    u->focus = (u64)d;
+    if (own && p >= a && p <= a + k) return;
+    d->merge = false;
+    if (own && !(u->mods & MOD_CTRL)) { code_replace(d, a, k, "", 0); if (p > a) p -= k; }
+    code_replace(d, p, 0, s, n);
+    d->merge = false;
+    if (d->failed) return;
+    d->anchor = p; d->cur = p + n; d->want = -1; d->follow = CODE_SHOW;
+}
 int ui_code(struct ui *u, struct rect v, struct code *d) {
     d->mono = FT(MONO, d->cell * 1000 / 60);
     int lh = font_get(d->mono)->height + 4, dg = 2, hit = 0;
@@ -351,8 +367,15 @@ int ui_code(struct ui *u, struct rect v, struct code *d) {
     int ml = CLAMP((u->my - v.y - 7 + d->offy) / lh, 0, d->nr - 1), mx = u->mx - v.x - gut + d->offx;
     if (in && !side) u->cursor = CUR_TEXT;
     if (side && u->pressed) { while (!d->rw[ml].num) ml--; hit = d->rw[ml].num; u->active = (u64)d; }
-    else if (in && u->pressed) {
+    else if (in && u->pressed && !u->dbl && !(u->mods & MOD_SHIFT) && at_x(d, ml, mx) >= MIN(d->cur, d->anchor) && at_x(d, ml, mx) < MAX(d->cur, d->anchor)) {
         u->focus = u->active = (u64)d;
+        d->lift = true; d->lent = false;
+    } else if (d->lift) {
+        if (u->down && ABS(u->mx - u->press_x) + ABS(u->my - u->press_y) > 7) { d->lift = false; d->lent = true; app_drag_text(d->t + MIN(d->cur, d->anchor), (size_t)ABS(d->cur - d->anchor)); }
+        else if (!u->down) { d->lift = false; code_place(d, at_x(d, ml, mx)); d->follow = 0; }
+    } else if (in && u->pressed) {
+        u->focus = u->active = (u64)d;
+        d->lent = false;
         d->cur = at_x(d, ml, mx);
         if (!(u->mods & MOD_SHIFT)) d->anchor = d->cur;
         if (u->dbl) { while (d->anchor > 0 && wordch(d->t[prev(d, d->anchor)])) d->anchor = prev(d, d->anchor); while (d->cur < d->len && wordch(d->t[d->cur])) d->cur = code_next(d, d->cur); } else d->drag = true;
@@ -368,7 +391,12 @@ int ui_code(struct ui *u, struct rect v, struct code *d) {
         if (p < MIN(d->cur, d->anchor) || p >= MAX(d->cur, d->anchor)) { d->cur = d->anchor = p; d->merge = false; }
         ui_popup_open(u, "text");
     }
+    if (in && u->dropped) drop_text(d, u, at_x(d, ml, mx));
     text(u, v, d, gut, lh);
+    if (in && u->carry_text) { /* it would go here */
+        int x = v.x + gut - d->offx + code_column(d, d->rw[ml].at, at_x(d, ml, mx)) * d->cell;
+        if (x >= v.x + gut - 2) g_fill(&u->c, R(x, v.y + 7 - d->offy + ml * lh, 2, lh), T.accent);
+    }
     if (d->follow) u->again = true;
     return hit;
 }

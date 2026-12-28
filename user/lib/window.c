@@ -10,6 +10,9 @@ static struct node { struct xw_event e; struct node *next; } *first, *last;
 static struct { int id, w, h; } made;
 static u64 asked;               /* since when the program has not looked at the last wish to close */
 static struct thread reader;
+static struct { char s[DRAG_MAX]; size_t n; int part; bool lost; } brought; /* the paths that the desktop is telling, piece by piece */
+static int over, at_x, at_y;    /* the window that something is dragged over, and where */
+static volatile int out;        /* the window that drags something itself, until the button is let go */
 
 /* ---- to the desktop ---- */
 static void post(struct msg *m) { for (int i = 0; i < 1000 && port_send(server, m) == -EAGAIN; i++) sleep_ms(2); }
@@ -36,7 +39,7 @@ static void add(const struct xw_event *e) {
         if (n->e.win != e->win || (n->e.type != XW_SIZE && n->e.type != XW_PLACE)) same = NULL;
         else if (n->e.type == e->type && n->e.state == e->state) same = n;
     }
-    else if (e->type == XW_MOUSE && e->kind == XW_MOVE && last && last->e.type == XW_MOUSE && last->e.win == e->win && last->e.kind == XW_MOVE && last->e.buttons == e->buttons) same = last;
+    else if (e->type == XW_MOUSE && (e->kind == XW_MOVE || e->kind == XW_CARRY) && last && last->e.type == XW_MOUSE && last->e.win == e->win && last->e.kind == e->kind && last->e.buttons == e->buttons && last->e.state == e->state) same = last;
     if (same) same->e = *e;
     else {
         struct node *n = malloc(sizeof *n);
@@ -61,12 +64,47 @@ bool xw_next(struct xw_event *e) {
     free(n);
     return n;
 }
+static bool piece(const struct msg *m) { /* -> it was the last one, and none is missing */
+    size_t k = strnlen(m->s + 8, 48);
+    int part = m->d[1] >> 16;
+    if (!part) { brought.n = 0; brought.part = 0; brought.lost = false; }
+    if (part != brought.part++ || brought.n + k >= sizeof brought.s) brought.lost = true;
+    else { memcpy(brought.s + brought.n, m->s + 8, k); brought.n += k; }
+    brought.s[brought.n] = 0;
+    if (m->d[1] >> 8 & 1 && brought.lost) brought.s[0] = 0;
+    return m->d[1] >> 8 & 1;
+}
+static char *data_of(bool text) { return text ? (char *)read_file(DRAG_TEXT, NULL) : *brought.s ? strdup(brought.s) : NULL; }
+static void mouse(struct xw_event *e, int bits) { /* what lies on the pointer */
+    if (e->win == out) {
+        if (e->kind == XW_MOVE || e->kind == XW_UP) e->state = bits != 0;
+        if (e->kind == XW_DOWN || (e->kind == XW_UP && e->buttons & 1)) out = 0;
+        return;
+    }
+    bool on = bits && e->kind == XW_MOVE;
+    if (over && (over != e->win || !on)) {
+        if (e->kind != XW_LEAVE || over != e->win) add(&(struct xw_event){.type = XW_MOUSE, .win = over, .kind = XW_LEAVE, .x = -1, .y = -1});
+        over = 0;
+    }
+    if (!on) return;
+    e->state = bits & 128 ? XW_TEXTS : XW_FILES;
+    e->kind = over ? XW_CARRY : XW_ENTER;
+    if (!over) e->data = data_of(bits & 128);
+    over = e->win; at_x = e->x; at_y = e->y;
+}
 static void take(const struct msg *m) {
     struct xw_event e = {.win = m->d[0]};
     switch (m->type) {
     case GUI_CREATED: mutex_lock(&lock); made.w = m->d[1]; made.h = m->d[2]; made.id = m->d[0] ?: -1; mutex_unlock(&lock); return;
     case GUI_KEY: e.type = XW_KEY; e.code = m->d[1]; e.down = m->d[2]; e.mods = m->d[3]; e.ch = m->d[4]; break;
-    case GUI_MOUSE: e.type = XW_MOUSE; e.kind = m->d[1]; e.x = m->d[2]; e.y = m->d[3]; e.buttons = m->d[4] & 63; e.mods = m->d[4] >> 8; e.wheel = m->d[5]; e.clicks = m->d[6]; break;
+    case GUI_MOUSE: e.type = XW_MOUSE; e.kind = m->d[1]; e.x = m->d[2]; e.y = m->d[3]; e.buttons = m->d[4] & 63; e.mods = m->d[4] >> 8; e.wheel = m->d[5]; e.clicks = m->d[6]; mouse(&e, m->d[4] & 192); break;
+    case GUI_DROP:
+        if (!piece(m) || m->d[1] & DROP_SOON) return;
+        e.type = XW_MOUSE; e.kind = XW_DROP; e.x = at_x; e.y = at_y;
+        e.state = m->d[1] & DROP_TEXT ? XW_TEXTS : XW_FILES;
+        e.data = data_of(m->d[1] & DROP_TEXT);
+        over = 0;
+        break;
     case GUI_RESIZE: e.type = XW_SIZE; e.w = m->d[1]; e.h = m->d[2]; e.state = m->d[3] ? XW_FULL : 0; break;
     case GUI_MOVED: e.type = XW_PLACE; e.x = m->d[1]; e.y = m->d[2]; e.state = m->d[3]; break;
     case GUI_FOCUS: e.type = XW_FOCUS; e.down = m->d[1]; break;
@@ -190,6 +228,22 @@ void xw_titlebar(u32 *px, int w, int stride, const char *title, bool focused) {
     theme_load();
     g_clear(&c, c.clip, premul(T.bg));
     g_text_fit(&c, F_BOLD, R(90, 0, w - 180, TITLE_H), title, focused ? T.text : T.faint, 0);
+}
+
+/* ---- dragging ---- */
+void xw_carry(int win, int what) { if (what) out = win; tell(GUI_CARRY, win, what, 0, 0, 0); }
+void xw_give(int win, int what, const char *data, size_t n) {
+    size_t i = 0;
+    if (what == XW_TEXTS) { if (write_file(DRAG_TEXT, data, n)) return; n = 0; }
+    else if (n >= DRAG_MAX) for (n = DRAG_MAX - 1; n && data[n] != '\n';) n--; /* whole paths only */
+    do {
+        struct msg m = {.type = GUI_GIVE};
+        size_t k = MIN(n - i, 48ul);
+        memcpy(m.s + 8, data + i, k);
+        i += k;
+        m.d[0] = win; m.d[1] = (what == XW_TEXTS ? DROP_TEXT : 0) | (i >= n) << 8;
+        post(&m);
+    } while (i < n);
 }
 
 /* ---- clipboard ---- */

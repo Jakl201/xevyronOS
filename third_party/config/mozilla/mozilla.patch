@@ -6122,7 +6122,7 @@
 +]
 --- /dev/null
 +++ b/widget/xevyron/moz.build
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,37 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -6135,6 +6135,7 @@
 +
 +UNIFIED_SOURCES += [
 +    "Choose.cpp",
++    "Delivery.cpp",
 +    "GfxInfo.cpp",
 +    "Keys.cpp",
 +    "nsAppShell.cpp",
@@ -6161,7 +6162,7 @@
 +]
 --- /dev/null
 +++ b/widget/xevyron/nsAppShell.cpp
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,161 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6171,6 +6172,7 @@
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <poll.h>
++#include <stdlib.h>
 +#include <unistd.h>
 +#include <xevyron/window.h>
 +
@@ -6261,6 +6263,7 @@
 +  if (!xw_next(&event)) {
 +    return false;
 +  }
++  auto freeData = MakeScopeExit([&] { free(event.data); });
 +  switch (event.type) {
 +    case XW_THEME:
 +      LookAndFeel::NotifyChangedAllWindows(ThemeChangeKind::StyleAndLayout);
@@ -6611,7 +6614,7 @@
 +#endif  // widget_xevyron_nsColorPicker_h
 --- /dev/null
 +++ b/widget/xevyron/nsDragService.cpp
-@@ -0,0 +1,278 @@
+@@ -0,0 +1,435 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6620,6 +6623,7 @@
 +
 +#include <algorithm>
 +
++#include "Delivery.h"
 +#include "gfxPlatform.h"
 +#include "mozilla/ClearOnShutdown.h"
 +#include "mozilla/MouseEvents.h"
@@ -6627,9 +6631,13 @@
 +#include "mozilla/dom/DataTransfer.h"
 +#include "mozilla/gfx/2D.h"
 +#include "nsArrayUtils.h"
++#include "nsComponentManagerUtils.h"
 +#include "nsIArray.h"
++#include "nsIFile.h"
++#include "nsISupportsPrimitives.h"
 +#include "nsITransferable.h"
 +#include "nsPresContext.h"
++#include "nsReadableUtils.h"
 +#include "nsWindow.h"
 +
 +using namespace mozilla;
@@ -6637,6 +6645,7 @@
 +
 +static StaticRefPtr<nsDragService> sService;
 +static StaticRefPtr<nsDragSession> sActive;
++static StaticRefPtr<nsDragSession> sForeign;
 +
 +already_AddRefed<nsDragService> nsDragService::GetInstance() {
 +  if (gfxPlatform::IsHeadless()) {
@@ -6646,6 +6655,7 @@
 +    sService = new nsDragService();
 +    ClearOnShutdown(&sService);
 +    ClearOnShutdown(&sActive);
++    ClearOnShutdown(&sForeign);
 +  }
 +  RefPtr<nsDragService> service = sService.get();
 +  return service.forget();
@@ -6686,6 +6696,10 @@
 +  mAllowed = aActionType;
 +  mLast = nsWindow::LastPointer();
 +  sActive = this;
++  mOffer = WhatOthersGet();
++  if (mOffer) {
++    xw_carry(mSource->Id(), mOffer);
++  }
 +  ShowPicture(aRegion);
 +  OpenDragPopup();
 +  return NS_OK;
@@ -6738,6 +6752,24 @@
 +  xw_surface_free(&mSurface);
 +}
 +
++/* ---- to other programs ---- */
++
++// Tabs, bookmarks and the like have only kinds of data that Firefox itself
++// understands: other programs do not hear of them.
++int nsDragSession::WhatOthersGet() {
++  bool text = false;
++  for (nsITransferable* item : mItems) {
++    nsTArray<nsCString> flavors;
++    item->FlavorsTransferableCanExport(flavors);
++    if (flavors.Contains(nsLiteralCString(kFileMime)) ||
++        flavors.Contains(nsLiteralCString(kFilePromiseURLMime))) {
++      return XW_FILES;
++    }
++    text = text || flavors.Contains(nsLiteralCString(kTextMime));
++  }
++  return text ? XW_TEXTS : 0;
++}
++
 +/* ---- events ---- */
 +
 +void nsDragSession::ChooseAction(int aMods) {
@@ -6788,11 +6820,20 @@
 +      return;
 +    }
 +    bool canDrop = false;
++    const bool outside = mOffer && aEvent.state;
 +    if (RefPtr<nsWindow> target = mTarget.forget()) {
-+      GetCanDrop(&canDrop);
++      if (!outside) {
++        GetCanDrop(&canDrop);
++      }
 +      Send(target, canDrop ? eDrop : eDragExit, mLast, aEvent.mods);
 +    }
-+    Finish(canDrop, false, aEvent.mods);
++    if (outside && sActive == this) {
++      if (mDataTransfer) {
++        mDataTransfer->SetDropEffectInt(nsIDragService::DRAGDROP_ACTION_COPY);
++      }
++      widget::Deliver(mSource->Id(), mOffer, mItems);
++    }
++    Finish(canDrop || outside, false, aEvent.mods);
 +    return;
 +  }
 +
@@ -6805,7 +6846,8 @@
 +  if (sActive != this) {
 +    return;  // a script has ended it
 +  }
-+  RefPtr<nsWindow> target = nsWindow::At(mLast);
++  // Only the desktop knows whether somebody else lies above our window.
++  RefPtr<nsWindow> target = aEvent.state ? nullptr : nsWindow::At(mLast);
 +  if (target != mTarget) {
 +    if (RefPtr<nsWindow> before = mTarget.forget()) {
 +      Send(before, eDragExit, mLast, aEvent.mods);
@@ -6825,6 +6867,9 @@
 +
 +void nsDragSession::Cancel() {
 +  RefPtr<nsDragSession> self = this;
++  if (mOffer) {
++    xw_carry(mSource->Id(), 0);
++  }
 +  if (RefPtr<nsWindow> target = mTarget.forget()) {
 +    Send(target, eDragExit, mLast, 0);
 +  }
@@ -6849,23 +6894,134 @@
 +  mSource = nullptr;
 +}
 +
++/* ---- from other programs ---- */
++
++void nsDragSession::SetForeignData(const xw_event& aEvent) {
++  mForeign = aEvent.state;
++  mFiles.Clear();
++  mText.Truncate();
++  if (!aEvent.data) {
++    return;
++  }
++  const nsDependentCString data(aEvent.data);
++  if (mForeign == XW_TEXTS) {
++    CopyUTF8toUTF16(data, mText);
++    return;
++  }
++  for (const nsACString& path : data.Split('\n')) {
++    nsCOMPtr<nsIFile> file;
++    if (!path.IsEmpty() &&
++        NS_SUCCEEDED(NS_NewNativeLocalFile(path, getter_AddRefs(file)))) {
++      mFiles.AppendObject(file);
++    }
++  }
++}
++
++bool nsDragSession::FromOutside(nsWindow* aWindow, const xw_event& aEvent) {
++  RefPtr<nsDragSession> drag = sForeign.get();
++  const bool fresh =
++      aEvent.kind == XW_ENTER || (aEvent.kind == XW_DROP && !drag);
++  if (!fresh && !(drag && (aEvent.kind == XW_CARRY || aEvent.kind == XW_DROP ||
++                           aEvent.kind == XW_LEAVE))) {
++    return aEvent.kind == XW_CARRY;
++  }
++
++  if (drag && (fresh || aEvent.kind == XW_LEAVE)) {
++    sForeign = nullptr;
++    if (RefPtr<nsWindow> target = drag->mTarget.forget()) {
++      drag->Send(target, eDragExit, drag->mLast, 0);
++    }
++    drag->EndDragSession(false, 0);
++  }
++  if (aEvent.kind == XW_LEAVE) {
++    return true;
++  }
++
++  if (fresh) {
++    RefPtr<nsDragService> service = nsDragService::GetInstance();
++    if (!service || sActive) {
++      return true;
++    }
++    drag = static_cast<nsDragSession*>(
++        service->StartDragSession(static_cast<nsIWidget*>(aWindow)));
++    if (!drag) {
++      return true;
++    }
++    sForeign = drag;
++    drag->mAllowed = nsIDragService::DRAGDROP_ACTION_COPY |
++                     nsIDragService::DRAGDROP_ACTION_LINK;
++    drag->SetForeignData(aEvent);
++    drag->mTarget = aWindow;
++  } else if (aEvent.kind == XW_DROP && aEvent.data) {
++    drag->SetForeignData(aEvent);
++  }
++
++  drag->mLast = aWindow->GetBounds().TopLeft() +
++                LayoutDeviceIntPoint(aEvent.x, aEvent.y);
++  RefPtr<nsWindow> window = aWindow;
++  if (fresh) {
++    drag->ChooseAction(aEvent.mods);
++    drag->Send(window, eDragEnter, drag->mLast, aEvent.mods);
++  }
++  if (sForeign != drag) {
++    return true;  // a script has ended it
++  }
++  if (drag->mForeign == XW_TEXTS || !drag->mFiles.IsEmpty()) {
++    drag->ChooseAction(aEvent.mods);
++  }
++  if (aEvent.kind != XW_DROP) {
++    drag->SetCanDrop(false);
++    drag->Send(window, eDragOver, drag->mLast, aEvent.mods);
++    return true;
++  }
++  bool canDrop = false;
++  drag->GetCanDrop(&canDrop);
++  drag->Send(window, canDrop ? eDrop : eDragExit, drag->mLast, aEvent.mods);
++  drag->mTarget = nullptr;
++  if (sForeign == drag) {
++    sForeign = nullptr;
++  }
++  drag->EndDragSession(true, nsWindow::ModifiersFrom(aEvent.mods));
++  return true;
++}
++
 +/* ---- what is dragged ---- */
 +
 +NS_IMETHODIMP
 +nsDragSession::GetNumDropItems(uint32_t* aNumItems) {
-+  *aNumItems = mItems.Count();
++  // What another program brings is not always known before it is dropped.
++  *aNumItems = !mForeign               ? mItems.Count()
++               : mForeign == XW_TEXTS ? 1
++                                      : std::max(mFiles.Count(), 1);
 +  return NS_OK;
 +}
 +
 +NS_IMETHODIMP
 +nsDragSession::GetData(nsITransferable* aTransferable, uint32_t aItemIndex) {
 +  NS_ENSURE_ARG(aTransferable);
-+  if (aItemIndex >= uint32_t(mItems.Count())) {
-+    return NS_ERROR_FAILURE;
-+  }
 +  nsTArray<nsCString> flavors;
 +  nsresult rv = aTransferable->FlavorsTransferableCanImport(flavors);
 +  NS_ENSURE_SUCCESS(rv, rv);
++  if (mForeign == XW_FILES) {
++    if (aItemIndex >= uint32_t(mFiles.Count()) ||
++        !flavors.Contains(nsLiteralCString(kFileMime))) {
++      return NS_ERROR_FAILURE;
++    }
++    return aTransferable->SetTransferData(kFileMime, mFiles[aItemIndex]);
++  }
++  if (mForeign == XW_TEXTS) {
++    if (aItemIndex || !flavors.Contains(nsLiteralCString(kTextMime))) {
++      return NS_ERROR_FAILURE;
++    }
++    nsCOMPtr<nsISupportsString> text =
++        do_CreateInstance(NS_SUPPORTS_STRING_CONTRACTID);
++    NS_ENSURE_TRUE(text, NS_ERROR_FAILURE);
++    text->SetData(mText);
++    return aTransferable->SetTransferData(kTextMime, text);
++  }
++  if (aItemIndex >= uint32_t(mItems.Count())) {
++    return NS_ERROR_FAILURE;
++  }
 +  for (const auto& flavor : flavors) {
 +    nsCOMPtr<nsISupports> data;
 +    if (NS_SUCCEEDED(mItems[aItemIndex]->GetTransferData(
@@ -6880,6 +7036,10 @@
 +NS_IMETHODIMP
 +nsDragSession::IsDataFlavorSupported(const char* aDataFlavor, bool* aResult) {
 +  *aResult = false;
++  if (mForeign) {
++    *aResult = !strcmp(aDataFlavor, mForeign == XW_FILES ? kFileMime : kTextMime);
++    return NS_OK;
++  }
 +  for (nsITransferable* item : mItems) {
 +    nsTArray<nsCString> flavors;
 +    item->FlavorsTransferableCanExport(flavors);
@@ -6892,7 +7052,7 @@
 +}
 --- /dev/null
 +++ b/widget/xevyron/nsDragService.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,87 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -6908,15 +7068,24 @@
 +class nsITransferable;
 +class nsWindow;
 +
-+// Dragging within Firefox: the system has nothing of the kind between programs.
-+// From the start until the button is let go, all events of the mouse come here
-+// instead of going to a window.
++// A drag that began in Firefox: from the start until the button is let go, all
++// events of the mouse come here instead of going to a window. Over another
++// program the desktop tells that one what comes, and Firefox hands it over when
++// the button is let go.
++//
++// Or one that began in another program: the desktop has the pointer and tells
++// what happens over the windows of Firefox.
 +class nsDragSession final : public nsBaseDragSession {
 + public:
 +  nsDragSession() = default;
 +
-+  // The drag that is going on, or nullptr.
++  // The drag that is going on and began here, or nullptr.
 +  static nsDragSession* Active();
++
++  // Something from another program is over a window, leaves it or is dropped.
++  // false: the event is about something else.
++  MOZ_CAN_RUN_SCRIPT static bool FromOutside(nsWindow* aWindow,
++                                             const xw_event& aEvent);
 +
 +  MOZ_CAN_RUN_SCRIPT void OnMouse(nsWindow* aWindow, const xw_event& aEvent);
 +  MOZ_CAN_RUN_SCRIPT void Cancel();
@@ -6938,6 +7107,8 @@
 + private:
 +  void ShowPicture(const mozilla::Maybe<mozilla::CSSIntRegion>& aRegion);
 +  void HidePicture();
++  int WhatOthersGet();
++  void SetForeignData(const xw_event& aEvent);
 +  void ChooseAction(int aMods);
 +  void Send(nsWindow* aWindow, mozilla::EventMessage aMessage,
 +            const mozilla::LayoutDeviceIntPoint& aScreen, int aMods);
@@ -6947,6 +7118,12 @@
 +  RefPtr<nsWindow> mSource;  // the top window
 +  RefPtr<nsWindow> mTarget;  // where the pointer is, or nullptr
 +  uint32_t mAllowed = 0;
++  int mOffer = 0;  // XW_FILES, XW_TEXTS, or 0: nothing for other programs
++
++  // From another program.
++  int mForeign = 0;  // XW_FILES or XW_TEXTS
++  nsCOMArray<nsIFile> mFiles;
++  nsString mText;
 +
 +  int mPopup = 0;  // the translucent picture at the pointer
 +  struct xw_surface mSurface = {};
@@ -7595,7 +7772,7 @@
 +#endif  // widget_xevyron_nsWidgetFactory_h
 --- /dev/null
 +++ b/widget/xevyron/nsWindow.cpp
-@@ -0,0 +1,961 @@
+@@ -0,0 +1,964 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -8382,6 +8559,9 @@
 +  }
 +  if (RefPtr<nsDragSession> drag = nsDragSession::Active()) {
 +    drag->OnMouse(this, aEvent);
++    return;
++  }
++  if (nsDragSession::FromOutside(this, aEvent)) {
 +    return;
 +  }
 +  switch (aEvent.kind) {

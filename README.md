@@ -108,7 +108,7 @@ Build products, including the disk image with your files, are in `%LOCALAPPDATA%
 
 | Application | What it does |
 |---|---|
-| **Finder** | Icon and list view, sidebar, path bar, search, Recents, Trash with Put Back, Quick Look, drag and drop, undo |
+| **Finder** | Icon and list view, sidebar, path bar, search, Recents, Trash with Put Back, Quick Look, drag and drop to and from other programs, undo |
 | **Terminal** | Tabs, scrollback, search, selection; 73 commands with `help`, completion, pipes and redirection |
 | **Text Editor** | Undo, find and replace, wrapping, syntax colours |
 | **Studio** | Write, build, run and debug programs: templates, editor, list of mistakes, breakpoints, variables |

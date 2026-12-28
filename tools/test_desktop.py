@@ -135,6 +135,63 @@ def choosing_more(t):
     ask('color "#000000" Few "#112233 #445566"', 'Few'); t.eq('only the colours that a page offers', [x for x in v.texts() if x.startswith(':colour')], [':colour 112233', ':colour 445566']); v.key('esc'); t.becomes('no colour', said, '=1\n')
     t.ok('nonsense is refused', all('usage' in v.sh('/apps/choose %s 2>&1' % x) for x in ('color red', 'color "" T "#12"', 'folder / T K')))
 
+def hand(t, name):
+    """A machine with tools/xcc/window.c at the left of its desktop -> the machine and helpers for dragging"""
+    import build, novafs, xevcc; elf = TMP + '/' + name; img = TMP + '/%s.img' % name; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/window.c']), 0)
+    build.test_image(img); f, off, _ = novafs.open_image(img, 'r+b'); fs = novafs.NovaFS(f, off); fs.write('users/user/window', open(elf, 'rb').read()); fs.close(); f.close(); v = t.desktop(image=img, snapshot=False); log = lambda: v.sh('cat /tmp/log').replace('\r', ''); seen = [0]
+    def told(*what, timeout=5):
+        s = ['']; good = wait(lambda: s.__setitem__(0, log()[seen[0]:]) or all(re.search(r'^%s$' % x, s[0], re.M) for x in what), timeout); seen[0] += len(s[0]) if good else 0; return good
+    def do(*c): v.sh('; '.join("echo '%s' >> /tmp/w" % x for x in c) + '; mv /tmp/w /tmp/window.do'); return wait(lambda: 'window.do' not in v.sh('ls /tmp'))
+    def pull(a, *to, end=True):
+        """Press at a, go through all these points, and let go there."""
+        v.move(*a); v.button(True); last = a
+        for p in to:
+            for i in range(1, 9): v.move(last[0] + (p[0] - last[0]) * i // 8, last[1] + (p[1] - last[1]) * i // 8, .03)
+            last = p
+        time.sleep(.15); v.button(False) if end else None
+    def begin(how=''):
+        """Start it, move it to the left -> its middle"""
+        v.sh('/home/window %s > /tmp/log &' % how); seen[0] = 0; w = v.window('Drawn by hand'); v.drag(w['x'] + 200, w['y'] + 15, 240, w['y'] + 15); w = v.still('Drawn by hand'); return w['x'] + 250, w['y'] + 150
+    def close(title):
+        """End the program with this window, whoever has the focus"""
+        for _ in range(4):
+            if focused(v) == title: break
+            v.key('alt-tab'); time.sleep(.4)
+        v.key('alt-f4'); return v.gone(title)
+    def finder():
+        start(v, '/apps/files /home/T', 'T'); v.menu('Window', 'Tile Right'); v.sees('b.txt'); w = v.still('T'); told(); return w, (w['x'] + w['w'] - 60, w['y'] + w['h'] - 70)
+    v.sh(FILES + '; echo gamma > "/home/T/c d.txt"; rm /home/T/.hidden; chmod 755 /home/window'); return v, img, log, seen, told, do, pull, begin, close, finder, begin()
+
+@group(100)
+def dragging_files(t):
+    """Files from one program to another: the Finder, the desktop, the Trash, and a program that draws everything itself"""
+    v, img, log, seen, told, do, pull, begin, close, finder, mid = hand(t, 'dragging-files'); X, Y = mid[0] - 250, mid[1] - 150; T_, empty = finder(); icon = lambda n: (lambda r: (r[0] + r[2] // 2, r[1] - 40))(v.find(n, win=T_['id'])); has = lambda n, p='/home/T': n in ls(v, p)
+    pull(icon('a.txt'), mid); t.ok('a file from the Finder: what it is, while it is above the window, and then that it was dropped', told(r'entered by files at \d+,\d+: /home/T/a\.txt', r'carried \d+,\d+', r'got files at 250,150: /home/T/a\.txt', 'focus 1'), log()); t.ok('it stays where it was', has('a.txt'))
+    v.press('b.txt', win=T_['id'], dy=-40); v.hold('ctrl'); v.press('c d.txt', dy=-40); v.hold('ctrl', False); pull(icon('b.txt'), mid); t.ok('several files, also with a space in the name', told(r'got files at 250,150: (/home/T/b\.txt\|/home/T/c d\.txt|/home/T/c d\.txt\|/home/T/b\.txt)'), log())
+    pull(icon('a.txt'), mid, empty); t.ok('over it and away again', told(r'entered by files .*', 'window left') and 'got' not in log()[seen[0]:], log()); pull(icon('a.txt'), mid, end=False); told('entered by files .*'); v.key('esc'); t.ok('Escape', told('window left'), log()); v.button(False); time.sleep(.3); t.ok('nothing is dropped', 'got' not in log()[seen[0]:], log()[seen[0]:])
+    v.sh('echo from here > /tmp/given.txt; echo late > /tmp/late.txt'); do('D /tmp/given.txt', 'd 1'); told(); pull(mid, empty, end=False); t.ok('a program drags a file itself, and hears that it is over somebody else', told(r'window press 1 at 250,150 .*', r'window moved \d+,-?\d+ held 1', r'window moved \d+,-?\d+ held 1 beside'), log()); v.button(False)
+    t.ok('the Finder takes it', told('window release 1 .* beside', 'given') and wait(lambda: has('given.txt')), ls(v, '/home/T')); t.eq('all of it', v.sh('cat /home/T/given.txt').strip(), 'from here')
+    do('D /tmp/late.txt', 'd 1 1500'); told(); pull(mid, empty); v.move(mid[0], mid[1] + 60); time.sleep(.3); early = has('late.txt'); t.ok('what is ready only later still goes to where the button was let go', told('given') and wait(lambda: has('late.txt')) and not early, ls(v, '/home/T'))
+    do('D /home/T/a.txt', 'd 1'); told(); f_ = v.find('sub', win=T_['id']); pull(mid, (f_[0] + f_[2] // 2, f_[1] - 40)); t.ok('into a folder in it', wait(lambda: has('a.txt', '/home/T/sub') and not has('a.txt')), ls(v, '/home/T/sub'))
+    told(); pull(mid, (mid[0] + 80, mid[1] + 40)); t.ok('let go above itself, nobody else is asked', told(r'window release 1 at 330,190 clicks 0 mods 0'), log()); pull(mid, empty, end=False); told('.* beside'); do('n'); v.button(False); t.ok('it may think better of it', told(r'window release 1 .* mods 0') and 'given' not in log()[seen[0]:], log())
+    v.sh('echo d > /tmp/desk.txt'); do('D /tmp/desk.txt'); pull(mid, (X + 60, 820)); t.ok('onto the desktop', wait(lambda: has('desk.txt', '/home/Desktop')), ls(v, '/home/Desktop')); v.sh('echo b > /tmp/bin.txt'); do('D /tmp/bin.txt'); b = v.find('Trash', part='dock'); pull(mid, (b[0] + b[2] // 2, b[1] + 25)); t.ok('and into the Trash', wait(lambda: has('bin.txt', '/home/.Trash')), ls(v, '/home/.Trash'))
+    close('Drawn by hand'); close('T'); v.sh('echo mine > /home/secret.txt'); mid = begin('x'); T_, empty = finder()
+    pull(icon('b.txt'), mid); t.ok('a program without the files of the user hears the name only when something is dropped', told(r'entered by files at \d+,\d+: unknown', r'got files at 250,150: /home/T/b\.txt'), log()); do('D /home/secret.txt', 'd 1'); told(); pull(mid, empty); told('given'); time.sleep(1); t.ok('and cannot give away what it may not read', not has('secret.txt') and 'mine' in v.sh('cat /home/secret.txt'), ls(v, '/home/T'))
+    do('D /tmp/../home/secret.txt'); pull(mid, empty); time.sleep(1); v.sh('echo own > /tmp/own.txt'); do('D /tmp/own.txt'); pull(mid, empty); t.ok('only something of its own', wait(lambda: has('own.txt')) and not has('secret.txt'), ls(v, '/home/T')); t.ok('the desktop has not crashed', v.window('T') and v.window('Drawn by hand')); v.close(); discard(img)
+
+@group(100)
+def dragging_text(t):
+    """Text from one program to another and inside of one: Text Editor, a field, the Terminal, and a program that draws everything itself"""
+    v, img, log, seen, told, do, pull, begin, close, finder, mid = hand(t, 'dragging-text')
+    v.sh('echo -n "one two three" > /home/note.txt'); start(v, '/apps/editor /home/note.txt', 'note.txt'); v.menu('Window', 'Tile Right'); v.still('note.txt'); note = lambda: v.key('ctrl-s') or time.sleep(.3) or v.sh('cat /home/note.txt').replace('\r', ''); r = v.find('one two three'); at = lambda i: (r[0] + round((i + .5) * r[2] / 13), r[1] + r[3] // 2); gap = lambda i: (r[0] + round(i * r[2] / 13) + 1, r[1] + r[3] // 2)
+    if r[2] > 300: r = (r[0], r[1], 13 * 8, r[3], r[4])
+    do('D Gr\u00fc\u00dfe und '.rstrip(), 'd 2'); told(); pull(mid, gap(4)); t.ok('text from a program lands where the pointer is', told('given') and wait(lambda: note() == 'one Gr\u00fc\u00dfe undtwo three'), note()); v.key('ctrl-z'); t.eq('and can be undone', note(), 'one two three')
+    v.click(*at(1), n=2); time.sleep(.7); pull(at(1), mid); t.ok('selected text goes to a program', told(r'entered by text at \d+,\d+: one', r'got text at 250,150: one'), log()); t.eq('and stays where it was', note(), 'one two three')
+    v.click(*(r[0] + 300, r[1] + 100)); v.click(*at(1), n=2); time.sleep(.7); pull(at(1), gap(13)); t.eq('inside of the text it moves', note(), ' two threeone'); v.key('ctrl-z', 'ctrl-z'); t.eq('two steps back', note(), 'one two three'); v.click(*(r[0] + 300, r[1] + 100)); v.click(*at(1), n=2); time.sleep(.7); v.hold('ctrl'); pull(at(1), gap(13)); v.hold('ctrl', False); t.eq('with Ctrl it is copied', note(), 'one two threeone')
+    v.click(*(r[0] + 300, r[1] + 100)); v.click(*at(1), n=2); time.sleep(.7); v.click(*at(1)); v.type('X'); t.ok('a mere click into the selection only sets the cursor', note() in ('oXne two threeone', 'onXe two threeone'), note()); v.key('ctrl-z'); v.key('ctrl-f'); e = v.find(':field*'); do('D found|second line'); told(); pull(mid, (e[0] + 40, e[1] + e[3] // 2)); t.ok('a field takes the first line', told('given') and v.sees('found') and v.unseen('second line', timeout=1), v.texts()); t.shot(v, 'dragging'); v.key('alt-f4'); v.press("Don't Save") if v.sees("Don't Save", timeout=1) else None; v.gone('note.txt')
+    start(v, '/apps/terminal', 'Terminal'); v.menu('Window', 'Tile Right'); w = v.still('Terminal'); do('D echo one; echo two|'); told(); pull(mid, (w['x'] + 300, w['y'] + 300)); t.ok('text in the Terminal is typed, and nothing starts by itself', told('given') and wait(lambda: any(x.endswith('$ echo one; echo two') for x in v.texts()), 4) and 'two' not in [x.strip() for x in v.texts()], v.texts()); v.key('ret'); t.ok('until Enter', v.sees('two'), v.texts()); v.key('alt-f4'); v.gone('Terminal')
+    t.ok('the desktop has not crashed', v.window('Drawn by hand')); v.close(); discard(img)
+
 @group()
 def menu_bar(t):
     """The menu bar belongs to the active program."""

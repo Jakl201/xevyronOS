@@ -188,6 +188,8 @@ static void context(const struct item *i) {
     menu_popup(s, dock.l.r.x + (int)(i->x + i->w / 2) - 80, scr.h - EDGE - HEIGHT - 6, NULL, pick);
 }
 bool dock_has(struct layer *l) { return l == &dock.l; }
+int dock_aimed(void) { return over; }
+void dock_aim(int i) { over = i < n ? i : -1; }
 bool dock_drop(const char *paths) {
     char path[PATH_MAX];
     if (over < 0) return false;

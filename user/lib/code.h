@@ -18,7 +18,8 @@ struct code {
     const struct lang *lang;
     struct code_edit *un; int nun, unpos, uncap, saved_at; bool merge;
     char find[128], repl[128], last[128]; int *hit, nhit, hcap, seen; bool finding;
-    bool drag; u64 typed; int failed;                       /* failed: an error since the last look at it, for example -ENOMEM */
+    bool drag, lift, lent;                                  /* lift: a press on the selection, which may become a drag; lent: it has become one */
+    u64 typed; int failed;                       /* failed: an error since the last look at it, for example -ENOMEM */
 };
 void code_new(struct code *d);
 void code_free(struct code *d);

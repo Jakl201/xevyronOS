@@ -25,10 +25,10 @@ enum {
     XW_SCREEN,              /* resolution or work area have changed */
     XW_LOST,                /* the desktop is gone, and with it all windows */
 };
-enum { XW_MOVE, XW_DOWN, XW_UP, XW_WHEEL, XW_LEAVE };               /* kind; buttons: the ones that are held, for XW_DOWN and XW_UP the one it is about. 1 left, 2 right, 4 middle */
+enum { XW_MOVE, XW_DOWN, XW_UP, XW_WHEEL, XW_LEAVE, XW_ENTER, XW_CARRY, XW_DROP };               /* kind; buttons: the ones that are held, for XW_DOWN and XW_UP the one it is about. 1 left, 2 right, 4 middle */
 enum { XW_SHIFT = 1, XW_CTRL = 2, XW_ALT = 4, XW_ALTGR = 8, XW_SUPER = 16, XW_CAPS = 32 };
 enum { XW_MINIMIZED = 2, XW_MAXIMIZED = 4, XW_TILED = 8, XW_FULL = 32 };   /* state */
-struct xw_event { int type, win, kind, x, y, w, h, buttons, wheel, clicks, mods, code, ch, down, state; };
+struct xw_event { int type, win, kind, x, y, w, h, buttons, wheel, clicks, mods, code, ch, down, state; char *data; };    /* data: for free(), only with XW_ENTER and XW_DROP */
 bool xw_next(struct xw_event *e);                                   /* false: there is none. It does not wait */
 
 /* ---- windows: they appear with the first picture. The desktop rounds the corners and draws three buttons at the upper left ---- */
@@ -55,6 +55,15 @@ bool xw_surface(struct xw_surface *s, int win, int w, int h);       /* new memor
 void xw_surface_free(struct xw_surface *s);
 void xw_present(int win, int x, int y, int w, int h);               /* this part has changed */
 void xw_titlebar(uint32_t *px, int w, int stride, const char *title, bool focused);     /* draws the usual title bar into the first XW_TITLE_H lines */
+
+/* ---- dragging between programs ----
+ * Something comes: XW_MOUSE with the kinds XW_ENTER, XW_CARRY for each movement, and then XW_LEAVE or XW_DROP. state says what it is, data the paths of the files, one in a line,
+ * or the text. With XW_ENTER data may be NULL: it is not known yet, or the program may not read the files of the user.
+ * Something goes: after XW_DOWN the program calls xw_carry(). It keeps the pointer, and draws what it drags as a popup less than half opaque. With XW_MOVE and XW_UP state is 1
+ * while somebody else is below the pointer. If it was 1 with XW_UP, xw_give() hands it over, at once or when it is ready. */
+enum { XW_FILES = 1, XW_TEXTS };
+void xw_carry(int win, int what);                                   /* 0: no longer, the user has thought better of it */
+void xw_give(int win, int what, const char *data, size_t n);
 
 /* ---- clipboard ---- */
 void xw_clip_set(const char *utf8, size_t n);

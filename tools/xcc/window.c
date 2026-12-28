@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,8 @@ static struct xw_surface area[2];
 static int win, pop, size[2];
 static char title[64] = "Drawn by hand";
 static bool active, bar = true;
+static char offer[200];             /* what the next presses drag to other programs: files, one path in a line, or text */
+static int offers, later;           /* XW_FILES or XW_TEXTS; milliseconds until it is ready after the button was let go */
 
 static void draw(int w, int h) {
     if (!xw_surface(&area[0], win, w, h)) { printf("no memory for %dx%d\n", w, h); return; }
@@ -50,14 +53,30 @@ static bool command(char *line) {
     case 'r': { uint32_t n = xw_clip_number(); char *s = xw_clip_get(); printf("clipboard %u: %s\n", n, s ? s : "empty"); free(s); break; }
     case 'i': { struct xw_screen s = {0}; bool ok = xw_screen(&s); printf("screen %d %d,%d work %d,%d %dx%d\n", ok, s.w, s.h, s.work_x, s.work_y, s.work_w, s.work_h); break; }
     case 'j': { pthread_t t[4]; for (long i = 0; i < 4; i++) pthread_create(&t[i], NULL, busy, (void *)i); for (int i = 0; i < 4; i++) pthread_join(t[i], NULL); printf("four threads have drawn\n"); break; }
+    case 'D': snprintf(offer, sizeof offer, "%s", text); for (char *c = offer; *c; c++) if (*c == '|') *c = '\n'; break;
+    case 'd': offers = a; later = b; break;
+    case 'n': xw_carry(win, 0); break;
     case 'h': printf("hanging\n"); fflush(stdout); sleep((unsigned)a); break;
     case 'q': return false;
     }
     return true;
 }
-int main(void) {
-    int fd = xw_connect(), w = 500, h = 300;
+static void brought(const struct xw_event *e, const char *how) {
+    for (char *c = e->data; c && *c; c++) if (*c == '\n') *c = '|';
+    printf("%s %s at %d,%d: %s\n", how, e->state == XW_TEXTS ? "text" : "files", e->x, e->y, e->data ? e->data : "unknown");
+    free(e->data);
+}
+extern char **environ;
+int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc > 1) {                                         /* once more, without the files of the user */
+        posix_spawnattr_t a;
+        pid_t p;
+        posix_spawnattr_init(&a);
+        posix_spawnattr_setdeny_np(&a, XEV_DENY_FILES);
+        return posix_spawn(&p, argv[0], NULL, &a, (char *[]){argv[0], NULL}, environ) != 0;
+    }
+    int fd = xw_connect(), w = 500, h = 300;
     if (fd < 0) { printf("no desktop\n"); return 1; }
     if (xw_connect() != fd) return 2;
     win = xw_create(title, "paint", &w, &h, 200, 120, 0);
@@ -73,11 +92,16 @@ int main(void) {
             switch (e.type) {
             case XW_KEY: printf("key %d %s letter %d mods %d\n", e.code, e.down ? "down" : "up", e.ch, e.mods); break;
             case XW_MOUSE:
-                if (e.kind == XW_MOVE) printf("%s moved %d,%d held %d\n", who, e.x, e.y, e.buttons);
+                if (e.kind == XW_MOVE) printf("%s moved %d,%d held %d%s\n", who, e.x, e.y, e.buttons, e.state ? " beside" : "");
+                else if (e.kind == XW_ENTER) brought(&e, "entered by");
+                else if (e.kind == XW_CARRY) printf("carried %d,%d\n", e.x, e.y);
+                else if (e.kind == XW_DROP) brought(&e, "got");
                 else if (e.kind == XW_WHEEL) printf("%s wheel %d\n", who, e.wheel);
                 else if (e.kind == XW_LEAVE) printf("%s left\n", who);
-                else printf("%s %s %d at %d,%d clicks %d mods %d\n", who, e.kind == XW_DOWN ? "press" : "release", e.buttons, e.x, e.y, e.clicks, e.mods);
+                else printf("%s %s %d at %d,%d clicks %d mods %d%s\n", who, e.kind == XW_DOWN ? "press" : "release", e.buttons, e.x, e.y, e.clicks, e.mods, e.state ? " beside" : "");
                 if (e.kind == XW_DOWN && e.win == win && bar && e.y < XW_TITLE_H) xw_drag(win);
+                else if (e.kind == XW_DOWN && offers) xw_carry(win, offers);
+                if (e.kind == XW_UP && e.state) { usleep((unsigned)later * 1000); xw_give(win, offers, offer, strlen(offer)); printf("given\n"); }
                 break;
             case XW_SIZE: printf("size %dx%d state %d\n", e.w, e.h, e.state); if (e.w != size[0] || e.h != size[1]) draw(e.w, e.h); break;
             case XW_PLACE: printf("place %d,%d state %d\n", e.x, e.y, e.state); break;

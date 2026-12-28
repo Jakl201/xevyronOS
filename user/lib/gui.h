@@ -18,7 +18,7 @@ enum gui_msg {
     GUI_SIZE,               /* d: win, w, h: the application wants another size */
     GUI_MENU,               /* d: win, kind | last << 8; s + 8: next 48 bytes of the menu text, see gui.c */
     GUI_POPUP,              /* d: win, x, y: show the menu of kind 1 there */
-    GUI_DRAG_FILE,          /* d: win, last << 8; s + 8: next 48 bytes of a list of paths; the press that was just delivered drags files */
+    GUI_DRAG_FILE,          /* d: win, DROP_TEXT | last << 8; s + 8: next 48 bytes of a list of paths, or the beginning of the text that lies in DRAG_TEXT; the press that was just delivered drags it */
     GUI_NOTIFY,             /* d[0]: 1 = last part; s + 4: text, title and body separated by \n */
     GUI_RELOAD,             /* configuration changed: theme, wallpaper, dock */
     GUI_MODE,               /* d: width, height */
@@ -31,18 +31,21 @@ enum gui_msg {
     /* server -> client */
     GUI_CREATED,            /* d: win, w, h */
     GUI_KEY,                /* d: win, code, down, mods, ch */
-    GUI_MOUSE,              /* d: win, kind, x, y, buttons | 64 while a file is dragged | mods << 8, wheel, clicks */
+    GUI_MOUSE,              /* d: win, kind, x, y, buttons | 64 while files are dragged, 128 for text | mods << 8, wheel, clicks */
     GUI_RESIZE,             /* d: win, w, h, it has the whole screen */
     GUI_CLOSE,              /* the user asked to close; echoed back as a sign of life */
     GUI_FOCUS,              /* d: win, focused */
     GUI_THEME,
     GUI_COMMAND,            /* d: win, kind, hash of menu and entry; hash 0 = the popup was dismissed */
-    GUI_DROP,               /* d: win, last << 8; s + 8: next 48 bytes of the dropped paths; the pointer position precedes it */
+    GUI_DROP,               /* d: win, DROP_* | last << 8 | number of the part << 16; s + 8: next 48 bytes of the dropped paths; the pointer position precedes it */
     GUI_WINDOW,             /* d: id, pid, x, y, w, h, WS_* state; title from s + 28 */
     /* for programs that draw everything themselves, see <xevyron/window.h> */
     GUI_PLACE,              /* client -> server, d: win, x, y: a popup moves to this place inside its parent */
     GUI_MOVED,              /* server -> client, d: win, x, y on the screen, WS_* state: to windows with WIN_TOLD, after each change */
     GUI_SCREEN,             /* d: reply port; the answer has d: width, height, work area as x, y, w, h. Also sent to windows with WIN_TOLD when it changes, without anything */
+    GUI_CARRY,              /* client -> server, d: win, 1 files, 2 text, 0 nothing any more: the press that was just delivered drags something. The program keeps the pointer and draws; who lies below hears of it as of files from the Finder.
+                             * GUI_MOUSE says with 64 that the pointer is over somebody else */
+    GUI_GIVE,               /* client -> server, as GUI_DRAG_FILE: for whoever was below the pointer when the button was let go after GUI_CARRY. It may come later */
 };
 enum { MOUSE_MOVE, MOUSE_DOWN, MOUSE_UP, MOUSE_WHEEL, MOUSE_LEAVE };
 enum { CUR_ARROW, CUR_TEXT, CUR_HAND, CUR_H, CUR_V, CUR_NWSE, CUR_NESW, CUR_MOVE, CUR_CROSS, CUR_NONE }; /* CUR_NONE: for games, as long as the pointer is over their picture */
@@ -54,6 +57,8 @@ enum { ZOOM_TOGGLE, ZOOM_FULL, ZOOM_BACK, ZOOM_WATCHED, ZOOM_MINIMIZE, ZOOM_RAIS
 #define WIN_POPUP 8         /* a menu or a hint of the window d[6]: no frame, no shadow, no focus. d[4], d[5] are its place inside that window instead of a smallest size */
 #define WIN_TOLD 16         /* gets GUI_MOVED and GUI_SCREEN */
 
+enum { DROP_TEXT = 1, DROP_SOON = 2 };  /* text, which lies in DRAG_TEXT; not dropped yet, only over the window: to windows with WIN_TOLD, before the pointer position */
+#define DRAG_TEXT "/tmp/.dragged"
 #define READ_FILE "/tmp/.window"     /* made by the program that asks, which may belong to another user */
 void read_answer(const char *text, size_t n);
 struct glass_region { struct rect r; int radius, style; };
@@ -75,6 +80,8 @@ struct ui {
     int mx, my;             /* pointer, -1 when outside */
     bool down, pressed, released, right, dbl, focused;
     bool carry;             /* a file is being dragged over the window */
+    bool carry_text;        /* text is */
+    const char *dropped;    /* text that was dropped at the pointer, in one frame. Who takes it sets NULL; text fields do */
     bool full;              /* the window has the whole screen, see app_fullscreen() */
     int wheel;
     int key, ch, mods;      /* key press being delivered in this frame, 0 = none */
@@ -178,6 +185,7 @@ void app_resize(int w, int h);
 void app_fullscreen(bool on);                   /* the whole screen without a menu bar, Dock and window buttons, as long as the window is active; ui.full tells. The application gives a way back: Escape */
 void app_watched(void);                         /* for films, once a minute: the screen is not locked while this window is active */
 void app_drag_file(const char *paths);          /* turns the current press into a file drag; one path per line */
+void app_drag_text(const char *s, size_t n);     /* the same with text */
 #define DRAG_MAX 4096
 int  desktop_port(void);
 void desktop_send(int type, int a, int b, int c);

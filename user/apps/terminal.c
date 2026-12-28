@@ -245,6 +245,15 @@ static void paste(void) {
     if (c) { for (char *p = c; *p; p++) if (*p == '\n') *p = '\r'; write_all(t->fd, c, strlen(c)); }
     free(c);
 }
+static void drop_text(const char *s) { /* like pasting, but without a line break at the end: nothing starts because the mouse was let go */
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r')) n--;
+    char *c = malloc(n + 1);
+    if (!c) return;
+    for (size_t i = 0; i < n; i++) c[i] = s[i] == '\n' ? '\r' : s[i];
+    write_all(t->fd, c, n);
+    free(c);
+}
 static void clear_all(void) {
     sel.on = false;
     struct cell keep[MAXCOL];
@@ -447,6 +456,7 @@ static void frame(struct ui *u) {
     if (li == T.dark) g_fill(&u->c, R(0, 0, u->w, u->h), li ? 0xD8F6F7FA : 0x90101217);
     resize(CLAMP((u->w - 2 * PAD) / cell_w, 10, MAXCOL), CLAMP((u->h - head - PAD + 4) / cell_h, 2, 400));
     if (finding && u->focus == (u64)find && u->key == KEY_ESC) { finding = false; find[0] = 0; u->focus = 0; u->key = 0; }
+    if (u->dropped && u->my >= head) { drop_text(u->dropped); u->dropped = NULL; }
     if (u->key && !u->focus) key(u);
     if (!t) return;
     int maxv = (int)(t->base - oldest()), off = (maxv - CLAMP(t->view, 0, maxv)) * cell_h;

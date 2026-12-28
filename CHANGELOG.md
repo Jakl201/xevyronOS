@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.24 (2026-12-28)
+
+Dragging between programs: text as well as files, and also to and from programs that draw everything themselves, above all Vulpes, the browser made from the source of Firefox. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Dragging text.** Selected text in the Text Editor and in Studio can be dragged to another place, with `Ctrl` as a copy, and to other programs. Every text field takes it where the pointer is. In the Terminal it is typed, and nothing starts before `Enter`.
+- **Vulpes and the other programs.** Files from the Finder can be dropped on pages, and text too. Pictures of a page can be dragged into the Finder, onto the desktop or to another program, and selected text and links into every field for text. A picture is saved completely before the other program gets it.
+- **`<xevyron/window.h>`** has the same for programs that draw everything themselves: `XW_ENTER`, `XW_CARRY` and `XW_DROP` for what comes, `xw_carry` and `xw_give` for what goes. For programs with the toolkit there are `app_drag_text` and `dropped`.
+
+### Changed
+
+- A program without the permission for files cannot start a drag with a file of the user any more. Before, it could name one that it was not allowed to read, and the Finder would have moved it. It learns the name of a file that is dragged over it only when the file is dropped.
+- A click into selected text in the Text Editor and in Studio sets the cursor when the button is let go, because it could also be the beginning of a drag.
+
+### Fixed
+
+- A window that a file had been dragged over and away from was not told that the file had left.
+
+Programs made for older versions run unchanged.
+
 ## 0.23 (2026-12-28)
 
 Choosing several files, kinds of files, and colors: for programs of the system, for scripts, and for Vulpes, the browser made from the source of Firefox. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.

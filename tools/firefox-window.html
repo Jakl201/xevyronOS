@@ -6,7 +6,7 @@ const $ = i => document.getElementById(i), say = x => dump('SAID ' + x + '\n'), 
 for (const e of ['mousedown', 'mouseup', 'dblclick', 'contextmenu']) on(e, x => say(`${e} ${x.button} ${x.buttons} ${x.clientX},${x.clientY}`));
 on('keydown', x => say(`key ${x.key} ${x.code} ${x.ctrlKey ? 'C' : ''}${x.shiftKey ? 'S' : ''}${x.altKey ? 'A' : ''}`)); on('input', x => ['file', 'color'].includes(x.target.type) || say(`value ${x.target.value}`));
 on('scroll', () => say(`scroll ${Math.round(scrollY)}`)); on('resize', () => say(`size ${innerWidth}x${innerHeight}`), window); on('focus', () => say('focus'), window); on('blur', () => say('blur'), window);
-$('d').ondragstart = x => { x.dataTransfer.setData('text/plain', 'cargo'); x.dataTransfer.effectAllowed = 'copyMove'; }; $('d').ondragend = x => say(`dragend ${x.dataTransfer.dropEffect}`);
+$('d').ondragstart = x => { x.dataTransfer.setData('text/plain', 'cargo'); say('dragstart'); x.dataTransfer.effectAllowed = 'copyMove'; }; $('d').ondragend = x => say(`dragend ${x.dataTransfer.dropEffect}`);
 $('o').ondragover = x => x.preventDefault(); $('o').ondrop = x => { x.preventDefault(); say(`drop ${x.dataTransfer.getData('text/plain')}`); };
 $('f').onchange = async x => { const f = x.target.files[0]; say(`file ${f.name} ${await f.text()}`); }; $('f').oncancel = () => say('no file');
 $('m').onchange = async x => say(`files ${(await Promise.all([...x.target.files].map(async f => f.name + '=' + await f.text()))).join(' ')}`); $('m').oncancel = () => say('no files');

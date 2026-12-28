@@ -216,6 +216,12 @@ int ui_line(struct ui *u, struct rect r, int font, char *b, size_t cap, const ch
         if (!(u->mods & MOD_SHIFT)) E.anchor = E.cur;
         if (u->dbl) { while (E.anchor > 0 && wordy(b[E.anchor - 1])) E.anchor--; while (b[E.cur] && wordy(b[E.cur])) E.cur++; }
     } else if (foc && u->down && u->active == (u64)b && u->mx >= 0 && !u->dbl) E.cur = hit_text(font, b, u->mx - r.x + E.sx);
+    if (h && (u->carry_text || u->dropped)) { /* text from somewhere else: the cursor shows where it would go */
+        if (!foc) { u->focus = (u64)b; E.buf = b; E.sx = 0; foc = true; }
+        E.cur = E.anchor = hit_text(font, b, u->mx - r.x + E.sx);
+        if (u->dropped && replace_sel(b, cap, u->dropped, strcspn(u->dropped, "\r\n"))) { ret = 1; len = (int)strlen(b); }
+        u->dropped = NULL;
+    }
     if (foc) { E.cur = MIN(E.cur, len); E.anchor = MIN(E.anchor, len); }
     if (foc && u->key) {
         bool sh = u->mods & MOD_SHIFT, ct = u->mods & MOD_CTRL, used = true, sel = E.cur != E.anchor;
@@ -258,7 +264,7 @@ int ui_line(struct ui *u, struct rect r, int font, char *b, size_t cap, const ch
             int a = text_wn(font, b, MIN(E.cur, E.anchor)), z = text_wn(font, b, MAX(E.cur, E.anchor));
             g_round(&u->c, R(r.x + a - sx - 1, ty, z - a + 2, lh), 3, T.select);
         }
-        if (u->focused && u->now / 530 % 2 == 0) g_fill(&u->c, R(r.x + cx - sx, base - f->cap - 3, 2, f->cap + 6), T.accent);
+        if (u->carry_text || (u->focused && u->now / 530 % 2 == 0)) g_fill(&u->c, R(r.x + cx - sx, base - f->cap - 3, 2, f->cap + 6), T.accent);
     }
     if (!*b && hint) g_text_fit(&u->c, font, r, hint, T.faint, -1);
     g_text(&u->c, font, r.x - sx, ty, b, T.text);

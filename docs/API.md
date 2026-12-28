@@ -74,7 +74,8 @@ Coordinates are pixels from the upper left corner of the window. The window has 
 | Questions | `ui_dialog`, `ui_prompt`, `ui_filedialog` (a file to open or to save, several files, or a folder; `ui_file_kinds` says which kinds of files it shows), `ui_colordialog`, `ui_sheet`: call them in every frame while they are open |
 | Menus | `ui_menu`, `ui_command`, `ui_separator`, `ui_submenu`; `ui_popup_open` and `ui_popup` for a context menu |
 | Movement | `ui_anim` returns a value on its way to another one |
-| Files dropped on the window | `.on_drop` |
+| Files dropped on the window | `.on_drop`; `app_drag_file` starts a drag |
+| Text dropped on the window | the text fields and `ui_code` take it by themselves; otherwise `u->dropped`, and `u->carry_text` while it is above the window. `app_drag_text` starts a drag |
 
 A menu belongs to the menu bar at the top of the screen. Its commands work with their shortcut even when the menu is closed.
 
@@ -110,6 +111,25 @@ int main(void) {
 ```
 
 The window appears with its first picture. The memory of the picture is shared with the desktop, so only `xw_present` says when it may be read. `xw_popup` makes menus and hints, `xw_clip_get` and `xw_clip_set` reach the clipboard. Every function may be called from every thread. There is no menu in the menu bar, and `windows -l` cannot tell what such a window shows.
+
+Files and text can be dragged to such a window and away from it. What comes arrives as `XW_MOUSE`:
+
+```c
+if (e.type == XW_MOUSE && e.kind == XW_DROP) {              /* before it: XW_ENTER, XW_CARRY; or XW_LEAVE instead */
+    if (e.state == XW_FILES) open_all(e.data);              /* one path in a line */
+    else insert(e.data);                                    /* XW_TEXTS */
+}
+free(e.data);
+```
+
+What goes begins with a press. The program keeps the pointer and may show a picture of its own as a popup:
+
+```c
+if (e.kind == XW_DOWN) xw_carry(win, XW_TEXTS);             /* or XW_FILES */
+if (e.kind == XW_UP && e.state) xw_give(win, XW_TEXTS, "Hello", 5);
+```
+
+`state` says with `XW_UP` that somebody else is below the pointer. `xw_give` may come later, for example when a file has been saved; it still goes to where the button was let go. A program without the permission for files can only give what lies in its own folder or in `/tmp`.
 
 A program without the toolkit, or a script, asks with `/apps/choose`. The answer is on its standard output, and its result is 0, or 1 if nothing was chosen.
 

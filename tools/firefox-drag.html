@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dragging</title><!-- The page of the group firefox_dragging: it says on the standard output what comes from other programs, and has a picture and text to take away. -->
+<style>body{margin:0;font:16px sans-serif}body>*{position:absolute;box-sizing:border-box;margin:0}#o{left:20px;top:20px;width:300px;height:100px;background:#555;color:#fff}#t{left:340px;top:20px;width:300px;height:100px}#i{left:20px;top:150px;width:200px;height:100px}#p{left:340px;top:150px;font-size:24px}</style></head><body>
+<div id="o">drop here</div><textarea id="t"></textarea><img id="i" src="one%20picture.png"><p id="p">Wörter to take away</p><script>
+const $ = i => document.getElementById(i), say = x => dump('SAID ' + x + '\n'), o = $('o');
+o.ondragenter = x => { x.preventDefault(); say(`enter ${[...x.dataTransfer.types].join(' ')}`); }; o.ondragover = x => { x.preventDefault(); x.dataTransfer.dropEffect = 'copy'; }; o.ondragleave = () => say('leave');
+o.ondrop = async x => { x.preventDefault(); const d = x.dataTransfer, text = d.getData('text/plain'), files = [...d.files]; say(`drop ${(await Promise.all(files.map(async f => f.name + '=' + (await f.text()).trim()))).join(' ')}|${text}`); };
+$('t').oninput = () => say(`text ${$('t').value.replaceAll('\n', '/')}`); document.ondragend = x => say(`dragend ${x.dataTransfer.dropEffect}`);
+onload = () => say(`ready ${$('i').naturalWidth}`);
+</script></body></html>

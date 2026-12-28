@@ -124,7 +124,7 @@ def js_judge(j):
 
 # --- NSPR -----------------------------------------------------------------------------------------------------------------------------------------------------
 HELPERS = 'pipepong pipepong2 semapong sockpong semaerr1 thrpool_client'.split() # started by other tests
-WORDS = {'getai': ['localhost'], 'mbcs': ['.']} # do nothing without
+WORDS = {'getai': ['localhost'], 'mbcs': ['.'], 'cvar': ['-c', '20000']} # the first two do nothing without; cvar fails when 1,000 switches take less than the millisecond its clock can tell
 SERVERS = 'select2 thruput tmoacc'.split() # wait for a client that somebody else starts
 LIMITS = {'dlltest': 'no libraries that are loaded later', 'libfilename': 'the same: it loads one to ask for its file', 'forktest': 'no fork()', 'suspend': 'other threads cannot be stopped', 'sockopt': 'no TTL, type of service, multicast and segment size',
     'bigfile3': 'only for Windows: elsewhere nothing writes the file that it reads', 'op_noacc': 'expects an error that POSIX does not have', 'poll_er': 'expects that a socket without a connection says nothing'}

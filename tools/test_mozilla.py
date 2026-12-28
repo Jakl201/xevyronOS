@@ -191,8 +191,10 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         before = colors(X + 640, Y + 330, 60, 180); v.click(X + 600, Y + 300, b='right'); says('the right button', 'contextmenu 2 .*'); t.ok('its menu', wait(lambda: colors(X + 640, Y + 330, 60, 180) > before + 20)); v.key('esc'); t.ok('Escape closes it', wait(lambda: colors(X + 640, Y + 330, 60, 180) == before))
         v.move(X + 40, Y + 150); v.move(X + 42, Y + 151); t.ok('a hint after a moment', wait(lambda: colors(X + 45, Y + 170, 120, 22) > 10, 4))
         def pull(*to, end=True):
-            v.move(X + 60, Y + 230); v.button(True)
-            for p in ((70, 233), (90, 233), (200, 233)) + to: v.move(X + p[0], Y + p[1], .06)
+            begun = said().count('dragstart'); v.move(X + 60, Y + 230); v.button(True)
+            for p in ((70, 233), (90, 233), (200, 233)): v.move(X + p[0], Y + p[1], .06)
+            wait(lambda: said().count('dragstart') > begun); time.sleep(.2) # the page's wish takes a moment on a busy computer
+            for p in to: v.move(X + p[0], Y + p[1], .2)
             if end: v.button(False)
         pull((400, 230)); says('dragging inside of the page', 'drop cargo', 'dragend (copy|move)'); pull((400, 230), end=False); v.key('esc'); says('Escape ends it without a drop', 'dragend none'); v.button(False)
         v.click(X + 60, Y + 315); v.press('Home', timeout=8); time.sleep(.5); v.press('note.txt', n=2); says('choosing a file', 'file note.txt from a file'); v.click(X + 60, Y + 317); v.sees('Cancel'); v.key('esc'); says('choosing none', 'no file')
@@ -210,6 +212,42 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         v.key('ctrl-t'); tiles = X + 380, Y + 340, 720, 90; t.ok('a new tab with its page', wait(lambda: colors(*tiles) > 100, 20), colors(*tiles)); time.sleep(.5); v.drag(X + 190, Y - 62, X + 340, Y + 503, steps=14, pause=.06); wait(lambda: len(v.windows()) == 2, 10); t.eq('a tab pulled out of the window gets its own', len(v.windows()), 2)
         v.key('ctrl-l'); v.type('about:preferences\n'); t.ok('the settings', v.window('Settings', timeout=15)); t.shot(v, 'firefox-window'); v.key('ctrl-w'); t.ok('closing its only tab closes a window', v.gone('Settings')); says('the first window is active again', 'focus')
         v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret'); alive = lambda: re.findall(r'(?m) firefox$', v.sh('ps')); t.ok('Firefox asks, and ends with its last window', wait(lambda: not alive(), 15), v.sh('ps')); t.eq('without a crash', crashes(v), []); v.close(); discard(img)
+    @group(200)
+    def firefox_dragging(t):
+        """Files and text from other programs into a page, pictures and text of a page to other programs: tools/firefox-drag.html"""
+        import io; from PIL import Image; from test_desktop import start, ls, focused; b = io.BytesIO(); Image.effect_noise((200, 100), 60).save(b, 'PNG'); png = b.getvalue()
+        img = with_firefox('firefox_dragging', {'page.html': beside('firefox-drag.html'), 'one picture.png': png, 'p/user.js': PREFS, 'T/a.txt': b'alpha', 'T/b c.txt': b'beta', 'note.txt': b'one two'}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True)
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); v.window('Dragging', timeout=40); said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); seen = [0]
+        def says(what, *want, timeout=8):
+            def got():
+                at = seen[0]; now = said()
+                for x in want:
+                    at = next((i + 1 for i in range(at, len(now)) if re.fullmatch(x, now[i])), 0)
+                    if not at: return False
+                seen[0] = at; return True
+            return t.ok(what, wait(got, timeout), 'wanted %r, since then: %r' % (want, said()[seen[0]:][-25:]))
+        def pull(a, *to, end=True):
+            v.move(*a); v.button(True); last = a; v.move(a[0] + 6, a[1] + 3, .1); v.move(a[0] + 14, a[1] + 6, .1)
+            for p in to:
+                for i in range(1, 13): v.move(last[0] + (p[0] - last[0]) * i // 12, last[1] + (p[1] - last[1]) * i // 12, .05)
+                last = p
+            time.sleep(.4); v.button(False) if end else None
+        def close(title):
+            for _ in range(4):
+                if focused(v) == title: break
+                v.key('alt-tab'); time.sleep(.5)
+            v.key('alt-f4'); return v.gone(title)
+        says('the page is there', 'ready 200', timeout=20); v.key('meta_l-left'); time.sleep(1); w = v.still('Dragging'); X, Y = w['x'], w['y'] + 85; zone, area, pic, word = (X + 150, Y + 70), (X + 480, Y + 70), (X + 100, Y + 200), (X + 370, Y + 168)
+        start(v, '/apps/files /home/T', 'T'); v.menu('Window', 'Tile Right'); v.sees('a.txt'); T_ = v.still('T'); empty = (T_['x'] + T_['w'] - 60, T_['y'] + T_['h'] - 70); icon = lambda n: (lambda r: (r[0] + r[2] // 2, r[1] - 40))(v.find(n, win=T_['id'])); same = lambda: v.sh('wc -c < "/home/T/one picture.png"').strip() == str(len(png))
+        pull(icon('a.txt'), zone); says('a file from the Finder', 'enter Files', r'drop a\.txt=alpha\|'); v.press('a.txt', win=T_['id'], dy=-40); v.key('ctrl-a'); pull(icon('a.txt'), zone); says('two files', 'enter Files', r'drop (a\.txt=alpha b c\.txt=beta|b c\.txt=beta a\.txt=alpha)\|'); t.ok('they are still there', all(x in ls(v, '/home/T') for x in ('a.txt', 'b c.txt')))
+        pull(icon('a.txt'), zone, empty); says('over it and away again', 'enter Files', 'leave'); pull(icon('a.txt'), zone, end=False); says('once more', 'enter Files'); v.key('esc'); says('Escape', 'leave'); v.button(False); time.sleep(.5); t.ok('nothing was dropped', not any(x.startswith('drop') for x in said()[seen[0]:]), said()[-4:])
+        pull(pic, empty); says('a picture of the page: the page hears that somebody has taken it', 'dragend copy'); t.ok('the Finder has it, whole', wait(same, 10), ls(v, '/home/T')); t.ok('its name is that of the picture', v.sees('one picture.png'), v.texts()); t.shot(v, 'firefox-dragging')
+        pull(pic, zone); says('inside of the page it stays a picture', r'enter .*', r'drop .*', 'dragend copy'); pull(pic, empty, end=False); v.key('esc'); says('Escape ends it', 'dragend none'); v.button(False); time.sleep(1); t.eq('and the Finder gets nothing', ls(v, '/home/T').count('picture'), 1)
+        close('T'); start(v, '/apps/editor /home/note.txt', 'note.txt'); v.menu('Window', 'Tile Right'); v.still('note.txt'); note = lambda: v.key('ctrl-s') or time.sleep(.3) or v.sh('cat /home/note.txt').replace('\r', ''); r = v.find('one two')
+        v.key('ctrl-a'); time.sleep(.6); pull((r[0] + 12, r[1] + r[3] // 2), area); says('text from the Text Editor into a field', 'text one two'); v.click(r[0] + 300, r[1] + 150); v.key('ctrl-a'); time.sleep(.6); pull((r[0] + 12, r[1] + r[3] // 2), zone); says('and to a page that asks for text', 'enter text/plain', r'drop \|one two')
+        v.click(*word, n=2); time.sleep(.8); pull(word, (r[0] + 1, r[1] + r[3] // 2)); says('selected text of the page', 'dragend copy'); t.ok('the Text Editor has it', wait(lambda: re.fullmatch('W\u00f6rter ?one two', note())), note()); close('note.txt')
+        pull(pic, (1100, 500)); says('a picture onto the desktop', 'dragend copy'); t.ok('there it is', wait(lambda: v.sh('wc -c < "/home/Desktop/one picture.png"').strip() == str(len(png)), 10), ls(v, '/home/Desktop'))
+        v.key('ctrl-shift-w'); time.sleep(1.5); v.key('ret') if v.windows() else None; t.ok('it ends', wait(lambda: not re.findall(r'(?m) firefox$', v.sh('ps')), 15), v.sh('ps')); v.sh('sync'); t.ok('and leaves nothing behind', 'dragged-' not in v.sh('ls -a /tmp') and not re.search(r'(?m)^dragged', v.sh('ls -a /tmp')), v.sh('ls -a /tmp')); t.eq('without a crash', crashes(v), []); v.close(); f, off, _ = novafs.open_image(img, 'rb'); fs = novafs.NovaFS(f, off); t.ok('both pictures are what the page shows, to the last byte', all(fs.read(fs.find('users/user/' + n)) == png for n in ('T/one picture.png', 'Desktop/one picture.png'))); f.close(); discard(img)
     def in_time(beeps, drops, gone=2048 / 48000):
         """Six beeps of 0.1 s, one at every second. QEMU throws `gone` seconds away at a time, `drops` times in all, also in the middle of a beep: then only its beginning or only its end is where it should be."""
         if len(beeps) != 6 or max(b - a for a, b in beeps) > .12: return False

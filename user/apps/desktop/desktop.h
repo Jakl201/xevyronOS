@@ -92,7 +92,7 @@ struct win {
     struct rect want, asked;    /* where the window should be; the geometry the client is drawing for right now */
     struct rect restore;        /* geometry before zooming or tiling */
     char title[64], icon[48];
-    u32 flags;
+    u32 flags, denied;          /* denied: DENY_*, what its program may not do */
     int min_w, min_h, lx, ly, cursor;
     struct canvas buf, next;    /* client surface in shared memory; next: announced but not drawn yet */
     struct glass_region staged[MAX_GLASS];
@@ -131,6 +131,7 @@ void app_hide(const char *icon, bool others);
 void app_show(const char *icon);            /* NULL: every application */
 void app_quit_all(const char *icon);
 void drag_file(const char *paths);          /* attaches files to the pointer, one path per line */
+void drag_text(const char *start);          /* the text in DRAG_TEXT, which begins like this */
 void pointer(const struct mouse_event *e);
 extern int mouse_speed;                 /* pixels for a hundred steps of the mouse */
 void pointer_refresh(void);                 /* the scene changed below the pointer */
@@ -188,6 +189,8 @@ void dock_arrived(void);                    /* a minimised window has reached it
 void dock_launched(const char *icon);       /* bounces until a window appears */
 struct rect dock_slot(struct win *w);       /* where a minimised window goes */
 bool dock_drop(const char *paths);          /* at the pointer */
+int dock_aimed(void);                       /* what the pointer is over, for a drop that comes later */
+void dock_aim(int i);
 bool dock_has(struct layer *l);
 void dock_reload(void);
 int  dock_space(void);                      /* height it takes from the screen */

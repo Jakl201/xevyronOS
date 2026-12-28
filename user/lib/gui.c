@@ -65,6 +65,16 @@ void app_resize(int w, int h) { post_ints(GUI_SIZE, w, h, 0, 0); }
 void app_quit(void) { quitting = true; }
 void app_drag_file(const char *path) { post_long(GUI_DRAG_FILE, 0, path, strlen(path)); U.down = false; U.active = 0; }
 
+void app_drag_text(const char *s, size_t n) {
+    char start[48];
+    size_t k = MIN(n, sizeof start - 1);
+    while (k < n && k && ((u8)s[k] & 0xC0) == 0x80) k--;
+    memcpy(start, s, k);
+    if (!n || write_file(DRAG_TEXT, s, n)) return;
+    post_long(GUI_DRAG_FILE, DROP_TEXT, start, k);
+    U.down = false; U.active = 0;
+}
+
 void notify(const char *title, const char *body) {
     char t[256];
     int n = snprintf(t, sizeof t, "%s\n%s", title, body), p = port_find("desktop");
@@ -192,6 +202,7 @@ static bool attach(void) {
 }
 
 /* ---- frames ---- */
+static char *dropped;
 static void frame(void) {
     bool press = U.pressed, dbl = U.dbl;
     redraw = false;
@@ -213,6 +224,8 @@ static void frame(void) {
     if (press && !modal && !U.full && !U.active && U.press_y < U.grip) { post_ints(dbl ? GUI_ZOOM : GUI_DRAG, 0, 0, 0, 0); U.down = false; } /* nothing else wanted this press */
     if (poll_popup && picked[1]) { picked[1] = 0; M.open = false; }
     picked[0] = 0;
+    free(dropped);
+    U.dropped = dropped = NULL;
     if (U.released) U.active = 0;
     U.pressed = U.released = U.right = U.dbl = false;
     U.wheel = U.key = U.ch = 0;
@@ -264,7 +277,7 @@ static bool handle(struct msg *m, int *rw, int *rh) {
     case GUI_MOUSE:
         U.mx = m->d[2]; U.my = m->d[3];
         U.mods = m->d[4] >> 8;
-        U.carry = m->d[4] & 64;
+        U.carry = m->d[4] & 64; U.carry_text = m->d[4] & 128;
         switch (m->d[1]) {
         case MOUSE_DOWN:
             if (m->d[4] & 2) U.right = true;
@@ -288,6 +301,7 @@ static bool handle(struct msg *m, int *rw, int *rh) {
         static char path[DRAG_MAX];
         static size_t n;
         size_t k = strnlen(m->s + 8, 48);
+        if (m->d[1] & DROP_TEXT) { free(dropped); U.dropped = dropped = sheet_open(&U) ? NULL : (char *)read_file(DRAG_TEXT, NULL); U.carry_text = false; return true; }
         if (n + k < sizeof path) { memcpy(path + n, m->s + 8, k); n += k; }
         if (!(m->d[1] >> 8 & 1)) return false;
         path[n] = 0;

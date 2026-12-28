@@ -11,7 +11,11 @@ static struct { struct win *w; int edge, ox, oy; struct rect start; bool moved; 
 static struct { u32 t; int x, y, n; struct layer *l; int ux, uy; bool up; } click; /* the last press: where, on what, and where the button was let go */
 static struct { struct win *w; int hot, down; } lights = {NULL, -1, -1};
 static struct layer snap;
-static struct { struct layer l; struct canvas px; char paths[DRAG_MAX]; } file;
+static struct { struct layer l; struct canvas px; char paths[DRAG_MAX]; int bits, dx, dy; } file;
+enum { WITH_FILES = 64, WITH_TEXT = 128 }; /* in the buttons of GUI_MOUSE */
+static struct { struct win *w; struct layer *over; int bits, x, y, aimed; bool held; } lent; /* w drags something by itself; over: who else is below the pointer, or was when the button was let go */
+static u32 asking;                      /* DENY_* of the program whose message is being looked at */
+static struct win *inside;              /* this client knows that the pointer is over it */
 enum { E_L = 1, E_R = 2, E_T = 4, E_B = 8 };
 
 /* ---- helpers ---- */
@@ -235,6 +239,9 @@ static void let_go(struct win *w) { /* nothing points to it any more */
     if (hot == &w->l) hot = NULL;
     if (grab == &w->l) grab = NULL;
     if (click.l == &w->l) click.l = NULL;
+    if (inside == w) inside = NULL;
+    if (lent.w == w) { lent.w = NULL; lent.over = NULL; lent.held = false; }
+    if (lent.over == &w->l) lent.over = NULL;
 }
 static void popup_destroy(int i) {
     struct win *w = pops[i];
@@ -353,6 +360,8 @@ static void popup_present(struct win *w, struct rect r) {
 
 /* ---- requests from clients ---- */
 static void win_mouse(struct layer *l, int kind, int x, int y, int btn, int wheel, int clicks);
+static void lend(struct win *w, int bits);
+static void give(const char *paths, bool text);
 static void drag_window(struct win *w);
 static void create(const struct msg *m) {
     struct win *w = nz < MAX_WINS ? calloc(1, sizeof *w) : NULL;
@@ -363,6 +372,7 @@ static void create(const struct msg *m) {
     w->pid = m->pid;
     w->port = m->d[0];
     w->flags = (u32)m->d[3];
+    w->denied = asking;
     w->min_w = CLAMP(m->d[4], 160, a.w); w->min_h = CLAMP(m->d[5], 80, a.h);
     int W = CLAMP(m->d[1], w->min_w, a.w), H = CLAMP(m->d[2], w->min_h, a.h), k = nz ? ++cascade % 6 : (cascade = 0); /* the first one in the middle, the next ones beside it */
     w->want = w->restore = R(CLAMP(a.x + (a.w - W) / 2 + k * 28, a.x, a.x + a.w - W), CLAMP(a.y + (a.h - H) * 2 / 5 + k * 28, a.y, a.y + a.h - H), W, H);
@@ -488,8 +498,17 @@ static bool forbidden(int type, u32 denied) { /* what an application with a wind
     if (type == GUI_END || type == GUI_MODE) return denied & DENY_SYSTEM;
     return (type == GUI_READ || type == GUI_LIST) && denied & DENY_FILES; /* what is on the windows of others */
 }
+/* A program without the files of the user can name one of them, but must not bring it to somebody who then copies or moves it. */
+static bool out_of_reach(const char *list) {
+    char p[PATH_MAX];
+    while (next_path(&list, p, sizeof p)) {
+        if (strstr(p, "/../") || strstr(p, "//") || !strcmp(p + MAX(strlen(p), 3ul) - 3, "/..") || !strncmp(p, "/users/", 7) || !strncmp(p, "/volumes/", 9)) return true;
+        if (!strncmp(p, "/home", 5) && strncmp(p, APP_DATA "/", strlen(APP_DATA) + 1) && strncmp(p, USER_APPS "/", strlen(USER_APPS) + 1)) return true;
+    }
+    return false;
+}
 void client(struct msg *m) {
-    u32 denied = m->type >> 24;
+    u32 denied = asking = m->type >> 24;
     m->type &= 0xFFFFFF;
     if (forbidden((int)m->type, denied)) return;
     if (login_only && m->type != GUI_READ && m->type != GUI_FRAMES && m->type != GUI_LIST && m->type != GUI_SCREEN) return; /* nobody is logged in: no windows */
@@ -599,7 +618,19 @@ void client(struct msg *m) {
         static size_t n;
         if (!append(path, sizeof path, &n, m)) break;
         n = 0;
-        if (grab == &w->l && buttons & 1 && path[0] == '/') drag_file(path);
+        if (grab != &w->l || !(buttons & 1)) break;
+        if (m->d[1] & DROP_TEXT) drag_text(path); else if (path[0] == '/' && !(denied & DENY_FILES && out_of_reach(path))) drag_file(path);
+        break;
+    }
+    case GUI_CARRY: lend(w, m->d[1] == 1 ? WITH_FILES : m->d[1] == 2 ? WITH_TEXT : 0); break;
+    case GUI_GIVE: {
+        static char path[DRAG_MAX];
+        static size_t n;
+        if (!append(path, sizeof path, &n, m)) break;
+        n = 0;
+        if (lent.w != w || lent.held) break;
+        if (m->d[1] & DROP_TEXT || (path[0] == '/' && !(denied & DENY_FILES && out_of_reach(path)))) give(path, m->d[1] & DROP_TEXT);
+        lent.w = NULL; lent.over = NULL;
         break;
     }
     }
@@ -612,7 +643,6 @@ static void send_mouse(struct win *w, int kind, int btn, int wheel, int clicks) 
 static int edge_cursor(int e) { return e == E_L || e == E_R ? CUR_H : e == E_T || e == E_B ? CUR_V : e == (E_L | E_T) || e == (E_R | E_B) ? CUR_NWSE : CUR_NESW; }
 static void win_mouse(struct layer *l, int kind, int x, int y, int btn, int wheel, int clicks) {
     struct win *w = (struct win *)l;
-    static struct win *inside;          /* this client knows that the pointer is over it */
     static bool content;                /* the pressed button belongs to the client */
     int e = grab ? 0 : edge_at(w, x, y), b = light_at(w, x, y);
     if (kind == MOUSE_LEAVE) { if (inside == w) { send_mouse(w, MOUSE_LEAVE, 0, 0, 0); inside = NULL; } lights_set(NULL, -1); return; }
@@ -714,7 +744,28 @@ static void drag_window(struct win *w) {
     mx = x; my = y; grab = g; click.l = NULL;
 }
 
-/* ---- files on the pointer ---- */
+/* ---- files and text on the pointer ---- */
+static void on_pointer(int bits, int dx, int dy) {
+    file.bits = bits; file.dx = dx; file.dy = dy;
+    file.l.r = R(mx + dx, my + dy, file.px.w, file.px.h);
+    layer_show(&file.l, true);
+    grab = NULL;
+}
+void drag_text(const char *start) {
+    char s[DRAG_MAX];
+    strlcpy(s, start, sizeof s);
+    for (char *c = s; *c; c++) if ((u8)*c < 32) *c = ' ';
+    int w = CLAMP(text_w(F_UI, s), 12, 240) + 24;
+    canvas_free(&file.px);
+    file.px = canvas_new(w, 30);
+    if (!file.px.px) return;
+    g_round(&file.px, R(0, 0, w, 30), 9, T.bg);
+    g_round_border(&file.px, R(0, 0, w, 30), 9, T.line);
+    g_text_fit(&file.px, F_UI, R(12, 0, w - 24, 30), s, T.text, -1);
+    for (int i = 0; i < file.px.w * file.px.h; i++) file.px.px[i] = px_scale(file.px.px[i], 216);
+    file.paths[0] = 0;
+    on_pointer(WITH_TEXT, 14, 12);
+}
 void drag_file(const char *paths) {
     struct stat st;
     char name[NAME_MAX + 1], path[PATH_MAX], t[PATH_MAX];
@@ -737,34 +788,83 @@ void drag_file(const char *paths) {
         g_text_fit(&file.px, F_BOLD, R(w - bw - 2, 2, bw, 20), t, 0xFFFFFFFF, 0);
     }
     for (int i = 0; i < file.px.w * file.px.h; i++) file.px.px[i] = px_scale(file.px.px[i], 216);
-    file.l.r = R(mx - w / 2, my - 34, w, 88);
-    layer_show(&file.l, true);
-    grab = NULL;
+    on_pointer(WITH_FILES, -w / 2, -34);
+}
+static struct win *taker(struct layer *l) { return l && l->window && !((struct win *)l)->tile ? (struct win *)l : NULL; }
+static void tell_paths(struct win *w, const char *paths, int info) {
+    size_t n = strlen(paths), i = 0;
+    int part = 0;
+    do {
+        struct msg m = {.type = GUI_DROP};
+        size_t k = MIN(n - i, 48ul);
+        memcpy(m.s + 8, paths + i, k);
+        i += k;
+        m.d[0] = w->id; m.d[1] = info | (i >= n) << 8 | part++ << 16;
+        port_send(w->port, &m);
+    } while (i < n);
+}
+static void carry_leaves(struct layer *l) {
+    struct win *w = taker(l);
+    if (!w) { if (l->mouse) l->mouse(l, MOUSE_LEAVE, -1, -1, 0, 0, 0); return; }
+    if (inside == w) inside = NULL;
+    send_mouse(w, MOUSE_LEAVE, 0, 0, 0);
+}
+/* The pointer has something on it and came from one layer to another. Programs that draw everything themselves hear at once what it is, for the pages that they show. */
+static void carry_over(struct layer *before, struct layer *l, int bits, const char *paths) {
+    struct win *w = taker(l);
+    if (before && before != l) carry_leaves(before);
+    if (before != l && w && w->flags & WIN_TOLD) tell_paths(w, w->denied & DENY_FILES ? "" : paths, DROP_SOON | (bits & WITH_TEXT ? DROP_TEXT : 0));
+    if (w) send_mouse(w, MOUSE_MOVE, bits, 0, 0); else if (l) l->mouse(l, MOUSE_MOVE, mx - l->r.x, my - l->r.y, bits, 0, 0);
+}
+static void hand_over(struct layer *l, int bits, const char *paths) {
+    struct win *w = taker(l);
+    if (w) {
+        win_focus(w);
+        tell_paths(w, paths, bits & WITH_TEXT ? DROP_TEXT : 0);
+        send_mouse(w, MOUSE_MOVE, 0, 0, 0);
+    } else if (bits & WITH_TEXT) return;
+    else if (dock_has(l)) dock_drop(paths);
+    else if (desk_has(l)) desk_drop(paths);
 }
 static void file_moves(int up) {
     layer_damage(&file.l);
-    file.l.r.x = mx - file.l.r.w / 2; file.l.r.y = my - 34;
+    file.l.r.x = mx + file.dx; file.l.r.y = my + file.dy;
     layer_damage(&file.l);
-    struct layer *l = layer_at(mx, my);
-    struct win *w = l && l->window && !((struct win *)l)->tile ? (struct win *)l : NULL;
-    if (hot && hot != l && hot->mouse) hot->mouse(hot, MOUSE_LEAVE, -1, -1, 0, 0, 0);
+    struct layer *l = layer_at(mx, my), *before = hot;
     hot = l;
-    if (w) send_mouse(w, MOUSE_MOVE, 64, 0, 0); else if (l) l->mouse(l, MOUSE_MOVE, mx - l->r.x, my - l->r.y, 64, 0, 0);
+    carry_over(before, l, file.bits, file.paths);
     if (!(up & 1)) return;
     layer_show(&file.l, false);
-    if (w) {
-        size_t n = strlen(file.paths), i = 0;
-        win_focus(w);
-        do {
-            struct msg m = {.type = GUI_DROP};
-            size_t k = MIN(n - i, 48ul);
-            memcpy(m.s + 8, file.paths + i, k);
-            i += k;
-            m.d[0] = w->id; m.d[1] = (i >= n) << 8;
-            port_send(w->port, &m);
-        } while (i < n);
-        send_mouse(w, MOUSE_MOVE, 0, 0, 0);
-    } else if (dock_has(l)) dock_drop(file.paths); else if (desk_has(l)) desk_drop(file.paths);
+    hand_over(l, file.bits, file.paths);
+}
+
+/* ---- a program drags something by itself, see GUI_CARRY ---- */
+static void lend(struct win *w, int bits) {
+    if (lent.held && lent.over) carry_leaves(lent.over);
+    lent.w = NULL; lent.over = NULL; lent.held = false;
+    if (!bits || grab != &w->l || !(buttons & 1)) return;
+    lent.w = w; lent.bits = bits; lent.held = true;
+}
+static void lent_moves(int up) {
+    struct layer *l = layer_at(mx, my), *before = lent.over;
+    struct win *w = taker(l);
+    if (w ? w->pid == lent.w->pid : lent.bits & WITH_TEXT || !(dock_has(l) || desk_has(l))) l = NULL;
+    lent.over = l;
+    carry_over(before, l, lent.bits, "");
+    if (!(up & 1)) return;
+    lent.held = false; lent.x = mx; lent.y = my; lent.aimed = dock_aimed();
+    if (l) carry_leaves(l);
+}
+static void give(const char *paths, bool text) { /* the pointer may be somewhere else by now */
+    int x = mx, y = my;
+    if (!lent.over || text != ((lent.bits & WITH_TEXT) != 0)) return;
+    mx = lent.x; my = lent.y;
+    carry_over(NULL, lent.over, lent.bits, "");
+    if (dock_has(lent.over)) dock_aim(lent.aimed);
+    hand_over(lent.over, lent.bits, paths);
+    if (!taker(lent.over)) carry_leaves(lent.over);
+    mx = x; my = y;
+    hit_dirty = true;
 }
 
 int mouse_speed = 100;
@@ -797,6 +897,9 @@ void pointer(const struct mouse_event *e) {
     }
 
     struct layer *l = grab ? grab : layer_at(mx, my);
+    int beside = 0; /* tells who drags something by itself that the pointer is over somebody else */
+    if (lent.held && grab != &lent.w->l) lend(lent.w, 0);
+    if (lent.held) { if (moved || up) lent_moves(up); beside = lent.over ? 64 : 0; }
     if (down && !grab && overlays_open() && !overlay_owns(l)) {
         overlays_close();
         if (!dock_has(l) && my >= BAR_H) return; /* this click only dismisses the panel */
@@ -816,9 +919,9 @@ void pointer(const struct mouse_event *e) {
         l->mouse(l, MOUSE_DOWN, x, y, down, 0, click.n);
     } else if (up) {
         if (up & 1) { click.up = true; click.ux = mx; click.uy = my; }
-        if (!buttons) { l->mouse(l, MOUSE_UP, x, y, up, 0, 0); grab = NULL; hit_dirty = true; }
-        else l->mouse(l, MOUSE_UP, x, y, up, 0, 0);
-    } else if (moved) l->mouse(l, MOUSE_MOVE, x, y, buttons, 0, 0);
+        if (!buttons) { l->mouse(l, MOUSE_UP, x, y, up | beside, 0, 0); grab = NULL; hit_dirty = true; }
+        else l->mouse(l, MOUSE_UP, x, y, up | beside, 0, 0);
+    } else if (moved) l->mouse(l, MOUSE_MOVE, x, y, buttons | beside, 0, 0);
     if (e->wheel && l->mouse) l->mouse(l, MOUSE_WHEEL, x, y, 0, e->wheel, 0);
 }
 void pointer_refresh(void) {
@@ -880,7 +983,7 @@ void keyboard(const struct key_event *k) {
     mods = k->mods;
     last_input = now;
     if (guard_active()) { guard_key(k); return; }
-    if (file.l.on && k->down && k->code == KEY_ESC) { layer_show(&file.l, false); return; }
+    if (file.l.on && k->down && k->code == KEY_ESC) { layer_show(&file.l, false); if (taker(hot)) send_mouse(taker(hot), MOUSE_MOVE, 0, 0, 0); return; }
     if (shortcut(k)) return;
     if (menu_active()) { if (k->down) menu_key(k); return; }
     if (overlay_key(k)) return;
