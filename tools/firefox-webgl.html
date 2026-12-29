@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Three dimensions</title>
+<style>body { margin: 0; background: #fff; font: 16px sans-serif } canvas { display: block; position: absolute; top: 0 } #a { left: 0 } #b { left: 330px } p { position: absolute; top: 330px; left: 10px }</style>
+<canvas id="a" width="320" height="320"></canvas><canvas id="b" width="320" height="320"></canvas><p>Calculated without a graphics card</p>
+<script>
+// What a page draws with WebGL. Each line that begins with SAID is looked at by tools/test_mozilla.py, which also looks at the window.
+const say = (...a) => dump('SAID ' + a.join(' ') + '\n'), by = id => document.getElementById(id), wait = ms => new Promise(r => setTimeout(r, ms));
+onerror = (m, f, l) => say('error', m, l);
+function program(gl, v, f, record) {
+  const p = gl.createProgram();
+  for (const [kind, text] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) {
+    const s = gl.createShader(kind); gl.shaderSource(s, text.trim()); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) say('error', gl.getShaderInfoLog(s)); gl.attachShader(p, s);
+  }
+  if (record) gl.transformFeedbackVaryings(p, record, gl.SEPARATE_ATTRIBS);
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) say('error', gl.getProgramInfoLog(p)); return p;
+}
+function pixel(gl, x, y) { const b = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return [...b].join(','); }
+function data(gl, where, array, use) { const b = gl.createBuffer(); gl.bindBuffer(where, b); gl.bufferData(where, array, use || gl.STATIC_DRAW); return b; }
+
+// WebGL 1: a board of 2 x 2 colors behind a triangle with three colors
+function one(gl) {
+  gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  const p = program(gl, 'attribute vec2 at; varying vec2 uv; void main() { uv = at * .5 + .5; gl_Position = vec4(at, .5, 1.); }', 'precision mediump float; varying vec2 uv; uniform sampler2D t; void main() { gl_FragColor = texture2D(t, uv); }');
+  data(gl, gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1])); gl.enableVertexAttribArray(0); gl.bindAttribLocation(p, 0, 'at'); gl.linkProgram(p); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.useProgram(p);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([200, 0, 0, 255, 0, 200, 0, 255, 0, 0, 200, 255, 200, 200, 0, 255]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  const q = program(gl, 'attribute vec4 at; attribute vec3 c; varying vec3 v; void main() { v = c; gl_Position = at; }', 'precision mediump float; varying vec3 v; void main() { gl_FragColor = vec4(v, 1.); }');
+  data(gl, gl.ARRAY_BUFFER, new Float32Array([-.5, -.5, 0, 1, 1, 0, 0, .5, -.5, 0, 1, 0, 1, 0, 0, .5, 0, 1, 0, 0, 1])); const at = gl.getAttribLocation(q, 'at'), c = gl.getAttribLocation(q, 'c');
+  gl.enableVertexAttribArray(at); gl.enableVertexAttribArray(c); gl.vertexAttribPointer(at, 4, gl.FLOAT, false, 28, 0); gl.vertexAttribPointer(c, 3, gl.FLOAT, false, 28, 16); gl.useProgram(q); gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// WebGL 2: many cubes with light on them, turned by a time
+function cubes(gl, n) {
+  const p = program(gl, `#version 300 es
+    in vec3 at; in vec3 normal; uniform float t; uniform int n; out vec3 light; flat out int id;
+    void main() { id = gl_InstanceID; float k = float(gl_InstanceID % n) - float(n - 1) * .5, m = float(gl_InstanceID / n) - float(n - 1) * .5, a = t + k * .3 + m * .5; mat2 r = mat2(cos(a), sin(a), -sin(a), cos(a));
+      vec3 p = at, q = normal; p.xz = r * p.xz; q.xz = r * q.xz; p.yz = r * p.yz; q.yz = r * q.yz; light = vec3(.25 + .75 * max(0., dot(q, normalize(vec3(.4, .7, .6)))));
+      p = p * .32 + vec3(k, m, 0.); p.xy *= 2. / float(n); gl_Position = vec4(p.xy, -p.z * .5, 1.); }`, `#version 300 es
+    precision highp float; in vec3 light; flat in int id; layout(std140) uniform Colors { vec4 c[4]; }; out vec4 o; void main() { o = vec4(c[id % 4].rgb * light, 1.); }`);
+  const v = [], N = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let a = 0; a < 3; a++) for (const s of [1, -1]) { const x = N[a].map(e => e * s), u = N[(a + 1) % 3], w = N[(a + 2) % 3].map(e => e * s); for (const [i, j] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) v.push(...x.map((e, k) => e + u[k] * i + w[k] * j), ...x); }
+  const o = gl.createVertexArray(); gl.bindVertexArray(o); data(gl, gl.ARRAY_BUFFER, new Float32Array(v));
+  for (const [name, off] of [['at', 0], ['normal', 12]]) { const l = gl.getAttribLocation(p, name); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 3, gl.FLOAT, false, 24, off); }
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, data(gl, gl.UNIFORM_BUFFER, new Float32Array([1, .3, .2, 1, .2, .8, .3, 1, .3, .5, 1, 1, 1, .8, .2, 1])));
+  gl.useProgram(p); gl.uniform1i(gl.getUniformLocation(p, 'n'), n); const t = gl.getUniformLocation(p, 't'); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.clearColor(.1, .1, .15, 1);
+  return time => { gl.uniform1f(t, time); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, n * n); };
+}
+function calculates(gl) { // numbers out of a vertex shader, without a picture
+  const p = program(gl, '#version 300 es\nin int x; flat out int y; void main() { y = x * x + 1; gl_Position = vec4(0.); }', '#version 300 es\nprecision mediump float; out vec4 o; void main() { o = vec4(0.); }', ['y']);
+  const l = gl.getAttribLocation(p, 'x'); gl.bindVertexArray(gl.createVertexArray()); data(gl, gl.ARRAY_BUFFER, new Int32Array([1, 2, 3, -40])); gl.enableVertexAttribArray(l); gl.vertexAttribIPointer(l, 1, gl.INT, 0, 0);
+  const out = gl.createBuffer(); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, out); gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, 16, gl.STREAM_READ); gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, gl.createTransformFeedback()); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, out); gl.useProgram(p); gl.enable(gl.RASTERIZER_DISCARD); gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, 4); gl.endTransformFeedback(); gl.disable(gl.RASTERIZER_DISCARD);
+  gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null); gl.bindBuffer(gl.COPY_READ_BUFFER, out); const r = new Int32Array(4); gl.getBufferSubData(gl.COPY_READ_BUFFER, 0, r); return r.join(',');
+}
+const frames = async (draw, ms) => { const from = performance.now(); let n = 0; while (performance.now() - from < ms) { await new Promise(requestAnimationFrame); draw(n++ / 30); } return Math.round(n * 1000 / (performance.now() - from)); };
+onload = async () => {
+  const a = by('a').getContext('webgl', {antialias: false, preserveDrawingBuffer: true}), b = by('b').getContext('webgl2', {antialias: true, preserveDrawingBuffer: true});
+  if (!a || !b) { say('no context'); say('end'); return; }
+  say('version', a.getParameter(a.VERSION), '|', b.getParameter(b.VERSION), '|', b.getParameter(b.RENDERER));
+  one(a); say('one', pixel(a, 10, 10), pixel(a, 310, 10), pixel(a, 10, 310), pixel(a, 310, 310), pixel(a, 160, 82), 'error', a.getError());
+  const draw = cubes(b, 3); draw(0); const all = new Uint8Array(320 * 320 * 4); b.readPixels(0, 0, 320, 320, b.RGBA, b.UNSIGNED_BYTE, all); const colors = new Set(new Uint32Array(all.buffer)); say('cubes', colors.size > 40, pixel(b, 2, 2), 'samples', b.getParameter(b.SAMPLES), 'error', b.getError());
+  say('numbers', calculates(b), 'error', b.getError()); by('b').toBlob(async x => { const i = await createImageBitmap(x); say('picture', i.width, i.height); });
+  document.title = 'Drawn'; await wait(3000);
+  const c = document.createElement('canvas'); c.width = 640; c.height = 480; c.style.left = '0'; document.body.append(c); const g = c.getContext('webgl2'); const f = cubes(g, 12); say('frames', await frames(f, 2500)); g.getExtension('WEBGL_lose_context').loseContext(); await wait(100); say('lost', g.isContextLost()); c.remove();
+  const w = new Worker(URL.createObjectURL(new Blob([`onmessage = e => { const gl = e.data.getContext('webgl2'); gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); const b = new Uint8Array(4); gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); postMessage([...b].join(',')); }`])));
+  const o = new OffscreenCanvas(64, 64); say('worker', await new Promise(r => { w.onmessage = e => r(e.data); w.onerror = e => r('error ' + e.message); w.postMessage(o, [o]); }));
+  // what a page must not get: a shader without an end, and memory of others
+  const h = document.createElement('canvas').getContext('webgl'); h.bindBuffer(h.ARRAY_BUFFER, h.createBuffer()); h.bufferData(h.ARRAY_BUFFER, 12, h.STATIC_DRAW); const p = program(h, 'attribute vec4 at; void main() { gl_Position = at; }', 'void main() { gl_FragColor = vec4(1.); }'); h.useProgram(p); h.enableVertexAttribArray(0); h.vertexAttribPointer(0, 4, h.FLOAT, false, 0, 0); h.drawArrays(h.TRIANGLES, 0, 3000); say('outside', h.getError() === h.INVALID_OPERATION);
+  const s = h.createShader(h.FRAGMENT_SHADER); h.shaderSource(s, 'void main() { gl_FragColor = vec4(1.) '); h.compileShader(s); say('broken', h.getShaderParameter(s, h.COMPILE_STATUS), h.getShaderInfoLog(s).length > 5);
+  say('end');
+};
+</script>

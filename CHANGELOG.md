@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.26 (2026-12-29)
+
+WebGL in Vulpes, the browser made from the source of Firefox: pages can draw in three dimensions. No graphics card is used, the processor does all of it. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **WebGL 1 and 2 in Vulpes**, with an implementation of OpenGL ES 3 of our own. 3,768 of 3,815 of the official conformance tests pass; what is wrong in the others is in [docs/PORTING.md](docs/PORTING.md). Simple scenes run smoothly, large games do not.
+- **A limit for its memory.** Without a graphics card pictures lie in the memory that all programs share. When there is too little left, the picture that nobody has used for longest is given up, and the page hears of it.
+- **Vulpes tidies up in time.** It now watches how much memory is free: below a quarter it throws away what it can make again, below a tenth it also gives up tabs in the background. Before, it grew until a program ended.
+- `sysconf(_SC_AVPHYS_PAGES)` in the C library: how much memory is free.
+
+Programs made for older versions run unchanged.
+
 ## 0.25 (2026-12-28)
 
 Printing in Vulpes, the browser made from the source of Firefox, into PDF files. The system knows no printers. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.

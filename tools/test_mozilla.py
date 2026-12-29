@@ -247,6 +247,22 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         t.eq('without a crash', crashes(v), []); v.sh('sync'); v.close(); f, off, _ = novafs.open_image(img, 'rb'); fs = novafs.NovaFS(f, off); one, two = [fs.read(fs.find('users/user/Downloads/' + n)) for n in ('Three pages.pdf', 'Second.pdf')]; f.close(); discard(img)
         for n, x, W, H in ('dialog', one, 595, 842), ('script', two, 842, 595): boxes, good = pages_of(x); t.ok('the file of the %s: three sheets of A4, %s, and in order' % (n, 'upright' if H > W else 'across'), good and len(boxes) == 3 and all(abs(b[0] - W) < 1.5 and abs(b[1] - H) < 1.5 for b in boxes), (boxes, good, len(x)))
     @group(200)
+    def firefox_webgl(t):
+        """Pictures with three dimensions, which the processor calculates: the page tools/firefox-webgl.html says what it reads back, and the window has to show it. All the official tests: python tools/webgl_conformance.py"""
+        img = with_firefox('firefox_webgl', {'page.html': beside('firefox-webgl.html'), 'p/user.js': PREFS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True)
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); w = v.window('Drawn', timeout=60); X, Y = w['x'], w['y'] + 85
+        near = lambda p, q: all(abs(i - j) < 6 for i, j in zip(p, q))
+        def shown():
+            p = picture(v.shot(os.path.join(TMP, 'firefox-webgl-%d.png' % v.p.pid))).crop((X, Y, X + 650, Y + 320)); cube = p.crop((330, 0, 650, 320))
+            return [near(p.getpixel(at), q) for at, q in (((10, 310), (200, 0, 0)), ((310, 310), (0, 200, 0)), ((10, 10), (0, 0, 200)), ((310, 10), (200, 200, 0)), ((332, 2), (26, 26, 38)))] + [len(cube.getcolors(1 << 20)) > 40]
+        t.becomes('the window shows both pictures', shown, [True] * 6, 6)
+        said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); wait(lambda: 'end' in said(), 60); s = said()
+        t.ok('WebGL 1 and 2', re.fullmatch(r'version WebGL 1.0 \| WebGL 2.0 \| .+', s[0]), s[:1])
+        for what, want in (('a texture and a triangle', r'one 200,0,0,255 0,200,0,255 0,0,200,255 200,200,0,255 \d+,\d+,\d+,255 error 0'), ('cubes with light, depth and smooth edges', 'cubes true 2[56],2[56],38,255 samples 4 error 0'), ('numbers calculated by a shader', 'numbers 2,5,10,1601 error 0'), ('a file of the picture', 'picture 320 320'),
+                ('it moves', r'frames ([5-9]|\d\d+)'), ('a page can let it go', 'lost true'), ('in a worker', 'worker 0,255,0,255'), ('nothing outside of a buffer', 'outside true'), ('a wrong shader is refused', 'broken false true')):
+            t.ok(what, any(re.fullmatch(want, x) for x in s), s)
+        t.eq('no error in the page', [x for x in s if x.startswith('error')], []); t.eq('no crash', crashes(v), []); v.close(); discard(img)
+    @group(200)
     def firefox_dragging(t):
         """Files and text from other programs into a page, pictures and text of a page to other programs: tools/firefox-drag.html"""
         import io; from PIL import Image; from test_desktop import start, ls, focused; b = io.BytesIO(); Image.effect_noise((200, 100), 60).save(b, 'PNG'); png = b.getvalue()

@@ -34,6 +34,7 @@ extern "C" {
 #define _SC_HOST_NAME_MAX 7
 #define _SC_GETPW_R_SIZE_MAX 8
 #define _SC_GETGR_R_SIZE_MAX 9
+#define _SC_AVPHYS_PAGES 10         /* those that are free at the moment */
 #define _SC_PAGE_SIZE _SC_PAGESIZE
 extern char **environ, *optarg;
 extern int optind, opterr, optopt;

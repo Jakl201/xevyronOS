@@ -411,7 +411,7 @@ pid_t wait(int *status) { return waitpid(-1, status, 0); }
 unsigned sleep(unsigned s) { SC(sleep, s * 1000000000ull); return 0; }
 int usleep(useconds_t us) { SC(sleep, us * 1000ull); return 0; }
 int gethostname(char *b, size_t n) { if (!config_get("hostname", b, n)) strlcpy(b, "xevyron", n); return 0; }
-static long phys_pages(void) { struct sysinfo s; return SC(sysinfo, &s) < 0 ? -1 : (long)(s.mem_total / PAGE_SIZE); }
+static long phys_pages(bool unused) { struct sysinfo s; return SC(sysinfo, &s) < 0 ? -1 : (long)((unused ? s.mem_free : s.mem_total) / PAGE_SIZE); }
 int getpagesize(void) { return PAGE_SIZE; }
 int uname(struct utsname *u) {
     struct sysinfo s;
@@ -448,7 +448,7 @@ int getprusage(pid_t process, struct rusage *u) {
     if (!found) { errno = ESRCH; return -1; }
     return 0;
 }
-long sysconf(int what) { return what == _SC_PAGESIZE ? 4096 : what == _SC_NPROCESSORS_ONLN || what == _SC_NPROCESSORS_CONF ? SC(cpuload, NULL, 0) : what == _SC_PHYS_PAGES ? phys_pages() : what == _SC_OPEN_MAX ? MAX_FDS : what == _SC_CLK_TCK ? 100 : what == _SC_HOST_NAME_MAX ? 255 : what == _SC_GETPW_R_SIZE_MAX ? 512 : what == _SC_GETGR_R_SIZE_MAX ? 4096 : -1; }
+long sysconf(int what) { return what == _SC_PAGESIZE ? 4096 : what == _SC_NPROCESSORS_ONLN || what == _SC_NPROCESSORS_CONF ? SC(cpuload, NULL, 0) : what == _SC_PHYS_PAGES || what == _SC_AVPHYS_PAGES ? phys_pages(what == _SC_AVPHYS_PAGES) : what == _SC_OPEN_MAX ? MAX_FDS : what == _SC_CLK_TCK ? 100 : what == _SC_HOST_NAME_MAX ? 255 : what == _SC_GETPW_R_SIZE_MAX ? 512 : what == _SC_GETGR_R_SIZE_MAX ? 4096 : -1; }
 int posix_spawn_file_actions_init(posix_spawn_file_actions_t *f) { *f = (posix_spawn_file_actions_t){.fd = {0, 1, 2}}; return 0; }
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *f) { free(f->folder); f->folder = NULL; return 0; }
 int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *f, const char *path) { /* after another one it begins there */
