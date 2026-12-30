@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <locale.h>
 #include <alloca.h>
+#include <sys/types.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

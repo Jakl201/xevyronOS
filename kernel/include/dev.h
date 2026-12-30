@@ -50,6 +50,7 @@ void ax200_init(void);
 void ax200_stop(void);
 void hda_init(void);
 int  audio_info(struct audioinfo *o);
+int  audio_input(struct audioinput *o);
 void audio_set(int volume, int muted);          /* -1 leaves a value as it is */
 void machine_info(struct hwinfo *o);
 

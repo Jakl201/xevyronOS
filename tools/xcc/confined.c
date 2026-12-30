@@ -38,7 +38,7 @@ static void tell(int parent) {
     char b[8], a[32] = ""; int n = 0; struct stat st; struct statvfs v; int two[2];
     #define SAY(letter, x) if (x) a[n++] = letter
     SAY('f', can_read(secret)); SAY('t', can_make("/tmp/confined.new")); SAY('T', can_list("/tmp")); SAY('w', can_make(neighbour)); SAY('h', can_list("/home")); SAY('s', !stat(secret, &st)); SAY('v', !statvfs("/home", &v));
-    SAY('d', !chdir("/tmp")); SAY('m', !chmod(secret, 0600)); SAY('l', local(false)); SAY('b', local(true)); SAY('k', !kill(parent, SIGCONT)); SAY('p', can_start()); SAY('n', can_connect()); SAY('c', can_run());
+    SAY('d', !chdir("/tmp")); SAY('m', !chmod(secret, 0600)); SAY('l', local(false)); SAY('b', local(true)); SAY('k', !kill(parent, SIGCONT)); SAY('p', can_start()); SAY('n', can_connect()); SAY('c', can_run()); SAY('i', open("/dev/microphone", O_RDONLY) >= 0);
     a[n++] = '|'; /* and this has to work everywhere */
     SAY('o', can_read(self)); SAY('g', can_list(folder)); SAY('S', can_list("/sys/fonts")); SAY('r', can_read("/dev/urandom")); SAY('0', open("/dev/null", O_WRONLY) >= 0);
     SAY('M', memfd_create("x", 0) >= 0); SAY('P', !socketpair(AF_UNIX, SOCK_STREAM, 0, two)); SAY('H', pread(7, b, 6, 0) == 6 && !memcmp(b, "secret", 6)); SAY('z', can_read("/etc/xevyron.conf")); /* the time zone */
@@ -63,14 +63,15 @@ int main(int argc, char **argv) {
         char *av[] = {self, "wait", NULL}; int pid, st = 0; bool ok = !posix_spawn(&pid, self, NULL, NULL, av, environ) && !kill(pid, SIGKILL) && waitpid(pid, &st, 0) == pid && kill(getppid(), SIGCONT) == -1 && errno == EPERM; return ok ? 0 : 1; }
     snprintf(secret, sizeof secret, "/home/confined.secret"); int fd = open(secret, O_WRONLY | O_CREAT | O_TRUNC, 0600); CHECK(fd >= 0 && write(fd, "secret", 6) == 6); close(fd);
     struct sockaddr_un a = {.sun_family = AF_UNIX}; strcpy(a.sun_path, "/tmp/confined.a"); unlink(a.sun_path); int l = socket(AF_UNIX, SOCK_STREAM, 0); CHECK(!bind(l, (struct sockaddr *)&a, sizeof a) && !listen(l, 100));
-    int other = 1; posix_spawnattr_t x; posix_spawnattr_init(&x); CHECK(posix_spawnattr_setdeny_np(&x, 128) == EINVAL && posix_spawnattr_setdeny_np(&x, -1) == EINVAL && !posix_spawnattr_getdeny_np(&x, &other) && !other);
+    int other = 1; posix_spawnattr_t x; posix_spawnattr_init(&x); CHECK(posix_spawnattr_setdeny_np(&x, 256) == EINVAL && posix_spawnattr_setdeny_np(&x, -1) == EINVAL && !posix_spawnattr_getdeny_np(&x, &other) && !other);
     close(open("/tmp/confined.data", O_WRONLY | O_CREAT, 0600)); /* so that there is something to see */
-    IS(0, "ftTwhsvdmlbkpnc|" ALL);
-    IS(XEV_DENY_NET, "ftTwhsvdmbpc|" ALL);                /* whoever is denied anything ends no other program, and connects to none that is not denied it */
-    IS(XEV_DENY_CODE | XEV_DENY_SPAWN, "ftTwhsvdmbn|" ALL);
-    IS(XEV_DENY_FILES, "tThvdbpnc|" ALL);
-    IS(XEV_DENY_OUTSIDE, "pnc|" ALL);                     /* starting, connections and code are asked for one by one */
-    IS(XEV_DENY_OUTSIDE | XEV_DENY_SPAWN | XEV_DENY_NET | XEV_DENY_CODE, "|" ALL);
+    IS(0, "ftTwhsvdmlbkpnci|" ALL);
+    IS(XEV_DENY_NET, "ftTwhsvdmbpci|" ALL);               /* whoever is denied anything ends no other program, and connects to none that is not denied it */
+    IS(XEV_DENY_CODE | XEV_DENY_SPAWN, "ftTwhsvdmbni|" ALL);
+    IS(XEV_DENY_MICROPHONE, "ftTwhsvdmbpnc|" ALL);
+    IS(XEV_DENY_FILES, "tThvdbpnci|" ALL);
+    IS(XEV_DENY_OUTSIDE, "pnci|" ALL);                    /* starting, connections, code and the microphone are asked for one by one */
+    IS(XEV_DENY_OUTSIDE | XEV_DENY_SPAWN | XEV_DENY_NET | XEV_DENY_CODE | XEV_DENY_MICROPHONE, "|" ALL);
     char *av[] = {self, "middle", NULL}; int pid, st; posix_spawnattr_setdeny_np(&x, XEV_DENY_SYSTEM); CHECK(!posix_spawn(&pid, self, NULL, &x, av, environ) && waitpid(pid, &st, 0) == pid && !st);
     close(l); unlink(a.sun_path); unlink(secret); unlink("/tmp/confined.data"); printf("confined: %d checks, %d failed\n", checks, failed); return failed != 0;
 }

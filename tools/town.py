@@ -67,10 +67,17 @@ class Town(Router):
         with s.__dict__.setdefault('gate', threading.Lock()): super().send(*a)
     def frame(s, d):
         me, kind, p = d[6:12], d[12:14], d[14:]; ours = {s.ip(n): h for n, h in s.houses.values()}
+        if kind == b'\x08\x00' and p[16] >> 4 == 14: return s.group(d[:6], me, p[:int.from_bytes(p[2:4], 'big')])
         if kind == b'\x08\x06' and p[7] == 1 and p[24:28] in ours: return s.send(me, kind, p[:7] + b'\2' + s.mac + p[24:28] + me + p[14:18])
         if kind == b'\x08\x00' and p[9] == 17 and p[16:20] in (s.ip(1), s.ip(2)) and p[22:24] == b'\0\x35': return s.name(me, p)
         if kind == b'\x08\x00' and p[9] == 6 and p[16:20] in ours: return s.tcp(me, p[:int.from_bytes(p[2:4], 'big')], ours[p[16:20]])
         super().frame(d)
+    def datagram(s, mac, src, dst, sport, dport, data, ttl=255):
+        """An UDP packet; src and dst are texts"""
+        a, b = (bytes(map(int, x.split('.'))) for x in (src, dst)); u = struct.pack('>HHHH', sport, dport, 8 + len(data), 0) + data; h = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(u), 7, 0, ttl, 17, 0, a, b); s.send(mac, b'\x08\x00', h[:10] + s.sum(h).to_bytes(2, 'big') + h[12:] + u)
+    def group(s, to, me, p):
+        """What was sent to a group of computers: (address of the adapters, of the group, kind, time to live, type of service, its own header, the rest)"""
+        n = (p[0] & 15) * 4; s.__dict__.setdefault('groups', []).append((to.hex(':'), '.'.join(map(str, p[16:20])), p[9], p[8], p[1], p[20:n], p[n:])); s.guest = me
     def name(s, me, p):
         q = p[28:]; o = 12; parts = []
         while q[o]: parts.append(q[o + 1:o + 1 + q[o]].decode()); o += 1 + q[o]
@@ -89,6 +96,27 @@ class Town(Router):
             s.faults.append(repr(e))
             try: c.close()
             except OSError: pass # the machine has been switched off
+
+class Hub(Town):
+    """A town with several machines. Each has a connection of its own, and what one of them sends to another one or to all arrives there."""
+    def __init__(s, houses, machines): s.wires = {}; s.machines = machines; super().__init__(houses)
+    def run(s):
+        for _ in range(s.machines): threading.Thread(target=s.listen, args=(s.srv.accept()[0],), daemon=True).start()
+    def listen(s, c):
+        f = c.makefile('rb')
+        try:
+            while h := f.read(4):
+                d = f.read(int.from_bytes(h, 'big')); s.wires[d[6:12]] = c; to = [w for m, w in list(s.wires.items()) if m != d[6:12] and (m == d[:6] or d[0] & 1)]
+                for w in to: s.put(w, d)
+                if d[:6] == s.mac or d[0] & 1: s.frame(d)
+        except OSError: pass
+    def put(s, w, d):
+        with s.__dict__.setdefault('gate', threading.Lock()): w.sendall(len(d).to_bytes(4, 'big') + d)
+    def send(s, to, kind, data):
+        d = (to + s.mac + kind + data).ljust(60, b'\0')
+        for m, w in list(s.wires.items()):
+            if m == to or to[0] & 1: s.put(w, d)
+    def number(s, me): return s.__dict__.setdefault('numbers', {}).setdefault(me, 23 + len(s.__dict__.get('numbers', {})))
 
 def context(pem, folder, oldest=None, newest=None, weak=False):
     import os, tempfile

@@ -56,6 +56,22 @@ static void t_udp(void) {
     CHECK(sendto(y, "one", 3, 0, AT(ax)) == 3 && sendto(y, "second", 6, 0, AT(ax)) == 6); CHECK(recvfrom(x, b, 64, MSG_PEEK, (struct sockaddr *)&from, &n) == 3 && from.sin_port == ay.sin_port && recv(x, b, 2, MSG_PEEK) == 2); CHECK(recv(x, b, 64, 0) == 3 && !memcmp(b, "one", 3) && recv(x, b, 64, 0) == 6);
     wait_for(x, 120); t = now(); CHECK(FAILS(recv(x, b, 64, 0), EAGAIN)); t = now() - t; CHECK(t >= 115 && t < 1000); CHECK(!fcntl(y, F_SETFL, O_NONBLOCK) && FAILS(recv(y, b, 64, 0), EAGAIN)); CHECK(!connect(y, AT(ax)) && name(y, true).sin_port == ax.sin_port && send(y, "z", 1, 0) == 1 && recv(x, b, 64, 0) == 1); close(x); close(y);
 }
+static int ip_option(int fd, int which) { int v = -1; socklen_t n = sizeof v; return getsockopt(fd, IPPROTO_IP, which, &v, &n) ? -1 : v; }
+static int put(int fd, int which, int v) { return setsockopt(fd, IPPROTO_IP, which, &v, sizeof v); }
+static void t_groups(void) { /* what is sent to a group arrives at all who belong to it, at one port */
+    char b[64]; int x = socket(AF_INET, SOCK_DGRAM, 0), y = socket(AF_INET, SOCK_DGRAM, 0), z = socket(AF_INET, SOCK_DGRAM, 0), t = socket(AF_INET, SOCK_STREAM, 0), one = 1; struct sockaddr_in a = home(0), to, from; socklen_t n = sizeof from; unsigned char c = 7;
+    struct ip_mreq m; memset(&m, 0, sizeof m); a.sin_addr.s_addr = 0; CHECK(!setsockopt(x, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) && !setsockopt(y, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) && option(y, SO_REUSEPORT) == 1 && !option(y, SO_REUSEADDR));
+    CHECK(!bind(x, AT(a))); a.sin_port = name(x, false).sin_port; CHECK(!bind(y, AT(a)) && FAILS(bind(z, AT(a)), EADDRINUSE)); a.sin_port = 0; CHECK(!bind(z, AT(a))); to = name(x, false); to.sin_addr.s_addr = inet_addr("239.1.2.3");
+    CHECK(IN_MULTICAST(ntohl(to.sin_addr.s_addr)) && !IN_MULTICAST(INADDR_LOOPBACK)); m.imr_multiaddr.s_addr = inet_addr("10.0.2.3"); CHECK(FAILS(setsockopt(x, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m), EINVAL)); m.imr_multiaddr = to.sin_addr;
+    CHECK(FAILS(setsockopt(t, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m), EINVAL) && FAILS(setsockopt(x, IPPROTO_IP, IP_DROP_MEMBERSHIP, &m, sizeof m), EADDRNOTAVAIL)); m.imr_interface.s_addr = inet_addr("8.8.8.8"); CHECK(FAILS(setsockopt(x, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m), ENODEV)); m.imr_interface.s_addr = 0;
+    CHECK(!setsockopt(x, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m) && !setsockopt(y, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m) && FAILS(setsockopt(y, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m), EADDRINUSE)); wait_for(x, 500); wait_for(y, 500);
+    CHECK(sendto(z, "all", 3, 0, AT(to)) == 3 && recvfrom(x, b, 64, 0, (struct sockaddr *)&from, &n) == 3 && !memcmp(b, "all", 3) && from.sin_port == name(z, false).sin_port && recv(y, b, 64, 0) == 3); to.sin_addr.s_addr = inet_addr("239.1.2.4");
+    CHECK(sendto(z, "others", 6, 0, AT(to)) == 6 && FAILS(recv(x, b, 64, 0), EAGAIN)); to.sin_addr = m.imr_multiaddr; CHECK(!setsockopt(x, IPPROTO_IP, IP_DROP_MEMBERSHIP, &m, sizeof m) && sendto(z, "one", 3, 0, AT(to)) == 3 && recv(y, b, 64, 0) == 3 && FAILS(recv(x, b, 64, 0), EAGAIN));
+    CHECK(ip_option(z, IP_MULTICAST_LOOP) == 1 && !put(z, IP_MULTICAST_LOOP, 0) && !ip_option(z, IP_MULTICAST_LOOP) && sendto(z, "away", 4, 0, AT(to)) == 4 && FAILS(recv(y, b, 64, 0), EAGAIN)); to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(sendto(z, "you", 3, 0, AT(to)) == 3 && recv(y, b, 64, 0) == 3 && FAILS(recv(x, b, 64, 0), EAGAIN)); CHECK(ip_option(z, IP_TTL) == 64 && ip_option(z, IP_MULTICAST_TTL) == 1 && !ip_option(z, IP_TOS) && !put(z, IP_TTL, 9) && !put(t, IP_TOS, 0x10) && ip_option(t, IP_TOS) == 0x10 && ip_option(t, IP_TTL) == 64);
+    CHECK(!setsockopt(z, IPPROTO_IP, IP_MULTICAST_TTL, &c, 1) && ip_option(z, IP_MULTICAST_TTL) == 7 && ip_option(z, IP_TTL) == 9 && FAILS(put(z, IP_TTL, 0), EINVAL) && FAILS(put(z, IP_TTL, 256), EINVAL) && FAILS(put(z, 999, 1), ENOPROTOOPT) && !put(z, IP_TTL, -1) && ip_option(z, IP_TTL) == 64);
+    CHECK(FAILS(ip_option(open("/dev/null", O_RDWR), IP_TTL), ENOTSOCK)); int f = 0; for (int i = 1; i < 12; i++) { m.imr_multiaddr.s_addr = htonl(0xEF000000u + (unsigned)i); f += !setsockopt(x, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m); } CHECK(f == 8 && errno == ENOBUFS); close(x); close(y); close(z); close(t);
+}
 static void t_local(void) {
     char b[16]; struct sockaddr_un u = {AF_UNIX, "/tmp/sockets.test"}, w; socklen_t n = sizeof w; int l = socket(AF_UNIX, SOCK_STREAM, 0), c = socket(AF_UNIX, SOCK_STREAM, 0), a = -1, s[2]; long t;
     CHECK(!bind(l, AT(u)) && !listen(l, 2) && !connect(c, AT(u)) && (a = accept(l, NULL, NULL)) >= 0); memset(&w, 0, sizeof w); CHECK(!getsockname(a, (struct sockaddr *)&w, &n) && w.sun_family == AF_UNIX && !strcmp(w.sun_path, u.sun_path)); n = sizeof w; memset(&w, 0, sizeof w); CHECK(!getpeername(c, (struct sockaddr *)&w, &n) && !strcmp(w.sun_path, u.sun_path)); n = sizeof w; CHECK(!getsockname(c, (struct sockaddr *)&w, &n) && n == sizeof w.sun_family);
@@ -105,7 +121,7 @@ static void t_card(void) { /* the network card, once it has its address, and the
     struct timespec a, b, c; CHECK(!clock_gettime(CLOCK_MONOTONIC, &a) && !clock_gettime(CLOCK_BOOTTIME, &b) && !clock_gettime(CLOCK_MONOTONIC, &c) && !clock_getres(CLOCK_BOOTTIME, NULL)); long x = a.tv_sec * 1000000000 + a.tv_nsec, y = b.tv_sec * 1000000000 + b.tv_nsec, z = c.tv_sec * 1000000000 + c.tv_nsec; CHECK(x <= y && y <= z); CHECK(FAILS(clock_gettime(4, &a), EINVAL) && FAILS(clock_getres(4, &a), EINVAL));
 }
 int main(void) {
-    static const struct { const char *name; void (*f)(void); } t[] = {{"tcp", t_tcp}, {"udp", t_udp}, {"local", t_local}, {"place", t_place}, {"semaphore", t_semaphore}, {"folder", t_folder}, {"many", t_many}, {"memory", t_memory}, {"card", t_card}};
+    static const struct { const char *name; void (*f)(void); } t[] = {{"tcp", t_tcp}, {"udp", t_udp}, {"local", t_local}, {"place", t_place}, {"semaphore", t_semaphore}, {"folder", t_folder}, {"many", t_many}, {"memory", t_memory}, {"card", t_card}, {"groups", t_groups}};
     for (size_t i = 0; i < sizeof t / sizeof *t; i++) { int before = failed; t[i].f(); if (failed != before) printf("sockets: %s FAILED\n", t[i].name); fflush(stdout); }
     printf("sockets: %d checks, %d failed\n", checks, failed); return failed != 0;
 }

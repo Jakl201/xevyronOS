@@ -1071,10 +1071,10 @@ index 62d48c9..cb53658 100644
      }
 diff --git a/vendor/libc-0.2.191/src/unix/xevyron/mod.rs b/vendor/libc-0.2.191/src/unix/xevyron/mod.rs
 new file mode 100644
-index 0000000..dfc3816
+index 0000000..5cb9908
 --- /dev/null
 +++ b/vendor/libc-0.2.191/src/unix/xevyron/mod.rs
-@@ -0,0 +1,895 @@
+@@ -0,0 +1,896 @@
 +//! Definitions for Xevyron OS.
 +//!
 +//! They follow the headers in `sdk/libc` of the system. `tools/test_rust.py` compares them with what the C compiler says.
@@ -1528,6 +1528,7 @@ index 0000000..dfc3816
 +pub const SO_RCVBUF: c_int = 8;
 +pub const SO_KEEPALIVE: c_int = 9;
 +pub const SO_LINGER: c_int = 13;
++pub const SO_REUSEPORT: c_int = 15;
 +pub const SO_PEERCRED: c_int = 17;
 +pub const SO_RCVTIMEO: c_int = 20;
 +pub const SO_SNDTIMEO: c_int = 21;

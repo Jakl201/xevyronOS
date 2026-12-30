@@ -71,6 +71,7 @@ static i64 sys_open(u64 upathp, u32 flags) {
     struct file *f;
     int e = upath(path, upathp);
     if (!e && denied(DENY_SOUND) && !strcmp(path, "/dev/audio")) e = -EACCES;
+    if (!e && denied(DENY_MICROPHONE) && !strcmp(path, "/dev/microphone")) e = -EACCES;
     if (!e) e = vfs_open(path, flags & ~O_EXEC_, &f);
     return e ? e : fd_install(f);
 }
@@ -557,6 +558,7 @@ static i64 dispatch(struct regs *r) {
     case SYS_settime: return is_system() ? realtime_set((i64)a) : -EPERM;
     case SYS_audio: {
         struct audioinfo ai;
+        if (a == AUDIO_INPUT) { struct audioinput ei; audio_input(&ei); return copy_to_user((void *)b, &ei, sizeof ei); }
         if (a != AUDIO_INFO && denied(DENY_SYSTEM)) return -EPERM;
         if (a == AUDIO_VOLUME) { audio_set((int)MIN(b, 100ul), -1); return 0; }
         if (a == AUDIO_MUTE) { audio_set(-1, b != 0); return 0; }
@@ -608,6 +610,9 @@ static i64 dispatch(struct regs *r) {
         case SOCK_SETOPTIONS: f->options = (u32)c & 0xFFFF; ret = 0; break;
         case SOCK_LINGER: ret = f->linger; break;
         case SOCK_SETLINGER: if (c <= 65536) { f->linger = (u32)c; ret = 0; } break;
+        case SOCK_JOIN: case SOCK_LEAVE: if (f->type == FT_SOCK && c <= 0xFFFFFFFF) ret = sock_group(f, (u32)c, b == SOCK_JOIN); break;
+        case SOCK_IP: if (f->type == FT_SOCK) ret = sock_header(f, NULL); break;
+        case SOCK_SETIP: { u32 how = (u32)c; if (f->type == FT_SOCK && !(c >> 25) && (c & 255)) { sock_header(f, &how); ret = 0; } break; }
         case SOCK_END: if (f->type == FT_SOCK && c >= 1 && c <= 3) ret = sock_shutdown(f, (int)c); break;
         case SOCK_PEEK: {
             size_t n = MIN(d, 65536ul);

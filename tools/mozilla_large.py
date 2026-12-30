@@ -25,13 +25,13 @@ NAME = re.search(r'(?m)^name=(.*)$', open(PORT + '/app.conf', encoding='utf-8').
 version = M.VERSION['release']; NASM = ['-f', 'elf64', '-DPIC']
 ANSWERS = {**M.CONFIG, **dict(JS_STANDALONE=None, MOZ_BUILD_APP='browser', MOZ_APP_NAME='firefox', MOZ_APP_BASENAME=NAME, MOZ_APP_DISPLAYNAME=NAME, MOZ_APP_VENDOR='Xevyron', MOZ_APP_REMOTINGNAME=NAME.lower(), MOZ_HAS_REMOTE=True, MOZ_APP_VERSION_DISPLAY=version, GRE_MILESTONE=version, MOZ_APP_UA_NAME='Firefox', MOZ_APP_ID='{ec8030f7-c20a-464f-9b0e-13a3a9e97384}',
     MOZ_WIDGET_TOOLKIT='xevyron', MOZ_BRANDING_DIRECTORY=BRANDING, MOZ_SYSTEM_NSS=True, MOZ_SYSTEM_NSPR=True, NSS_CFLAGS=['-I%s/dist/public/nss' % NSS], NSPR_CFLAGS=['-I%s/dist/include/nspr' % NSPR], NSS_LIBS=[], NSPR_LIBS=[], NSPR_INCLUDE_DIR=NSPR + '/dist/include/nspr', NSPR_LIB_DIR=NSPR,
-    MOZ_TREE_FREETYPE=True, MOZ_ENABLE_CAIRO_FT=True, CAIRO_FT_CFLAGS=[], MOZ_TREE_PIXMAN=True, MOZ_PLACES=True, MOZ_VPX=True, MOZ_FFMPEG=True, MOZ_SAMPLE_TYPE_FLOAT32=True, MOZ_USE_PTHREADS=True, MOZ_DEVTOOLS='all', MOZ_PREF_EXTENSIONS=True, MOZ_SELECTABLE_PROFILES=True, MOZ_DEDICATED_PROFILES=True, MOZ_BLOCK_PROFILE_DOWNGRADE=True, MOZ_UNIVERSALCHARDET=True, MOZ_PDF_PRINTING=True, NS_PRINTING=True, MOZ_VORBIS=True, SKIA_INCLUDES=['/gfx/skia', '/gfx/skia/skia'], HTML_ACCEL_FLAGS=['-mavx', '-mbmi'], BROWSER_CHROME_URL='chrome://browser/content/browser.xhtml', MOZ_SERVICES_SYNC=True, MOZ_OPTIMIZE='1', MOZ_OPTIMIZE_FLAGS=[], MOZ_JS_OPTIMIZE_FLAGS=[],
+    MOZ_TREE_FREETYPE=True, MOZ_ENABLE_CAIRO_FT=True, CAIRO_FT_CFLAGS=[], MOZ_TREE_PIXMAN=True, MOZ_PLACES=True, MOZ_VPX=True, MOZ_FFMPEG=True, MOZ_SAMPLE_TYPE_FLOAT32=True, MOZ_USE_PTHREADS=True, MOZ_DEVTOOLS='all', MOZ_PREF_EXTENSIONS=True, MOZ_SELECTABLE_PROFILES=True, MOZ_DEDICATED_PROFILES=True, MOZ_BLOCK_PROFILE_DOWNGRADE=True, MOZ_UNIVERSALCHARDET=True, MOZ_PDF_PRINTING=True, NS_PRINTING=True, MOZ_VORBIS=True, SKIA_INCLUDES=['/gfx/skia', '/gfx/skia/skia'], HTML_ACCEL_FLAGS=['-mavx', '-mbmi'], BROWSER_CHROME_URL='chrome://browser/content/browser.xhtml', MOZ_SERVICES_SYNC=True, MOZ_WEBRTC=True, MOZ_SCTP=True, MOZ_SRTP=True, MOZ_WEBRTC_SIGNALING=True, MOZ_PEERCONNECTION=True, MOZ_WEBRTC_ASSERT_ALWAYS=True, MOZ_OPTIMIZE='1', MOZ_OPTIMIZE_FLAGS=[], MOZ_JS_OPTIMIZE_FLAGS=[],
     INTEL_ARCHITECTURE=True, HAVE_64BIT_BUILD=True, RELEASE_OR_BETA=True, MOZ_ESR=True, CROSS_COMPILE=True, ENABLE_UNIFIED_BUILD=True, SSE_FLAGS=['-msse', '-mfpmath=sse'], SSE2_FLAGS=['-msse2', '-mfpmath=sse'], SSSE3_FLAGS=['-mssse3'], SSE4_2_FLAGS=['-msse4.2'], MMX_FLAGS=['-mmmx'], AVX2_FLAGS=['-mavx2'], FMA_FLAGS=['-mfma'],
     TARGET_XPCOM_ABI='x86_64-gcc3', TARGET_KERNEL='Xevyron', HOST_CPU_ARCH='x86_64', DLL_PREFIX='lib', DLL_SUFFIX='.so', LIB_PREFIX='lib', LIB_SUFFIX='a', OMNIJAR_NAME='omni.ja', ACCEPTED_MAR_CHANNEL_IDS='', MOZ_UPDATE_CHANNEL='esr', MOZ_CHILD_PROCESS_NAME='plugin-container', MOZ_UI_LOCALE='en-US', L10NBASEDIR='',
     target='x86_64-unknown-xevyron', RUSTC_VERSION='nightly', MOZ_CONFIGURE_OPTIONS='', CC='clang', CXX='clang++', CC_BASE_FLAGS=[], CXX_BASE_FLAGS=[], CARGO='cargo', RUSTC='rustc', CBINDGEN='cbindgen', RUST_TARGET='x86_64-unknown-xevyron', PYTHON3=sys.executable.replace('\\', '/'), WEBIDL_ROOT=OBJ + '/dom/bindings', IPDL_ROOT=OBJ + '/ipc/ipdl', XPCOM_ROOT=OBJ + '/xpcom/components', OS_CPPFLAGS=[],
     MOZ_ICU_VERSION=re.search(r'U_ICU_VERSION_MAJOR_NUM (\d+)', open(SRC + '/intl/icu/source/common/unicode/uvernum.h', encoding='utf-8').read())[1], MOZ_DEBUG_DEFINES=['NDEBUG', 'TRIMMED'], WARNINGS_AS_ERRORS='', PREPROCESS_OPTION='-E -o ', BIN_SUFFIX='', BINDGEN_SYSTEM_FLAGS=['--target=x86_64-unknown-none-elf'] + [w.replace('\\', '/') for w in xevcc.FLAGS[2:] + xevcc.CXX_ONLY + M.CXX] + ['-x', 'c++', '-DTRACING=1', '-DIMPL_LIBXUL', '-DMOZILLA_INTERNAL_API', '-DRUST_BINDGEN'], VISIBILITY_FLAGS=[], MOZ_BUILD_NSPR=None, NASM='nasm', NASM_ASFLAGS=NASM, VPX_USE_NASM=True, FFVPX_USE_NASM=True, LIBJPEG_TURBO_USE_NASM=True, MOZ_DAV1D_ASM=True, FFVPX_ASFLAGS=['-f', 'elf64', '-D__x86_64__', '-DPIC', '-DELF', '-Pconfig_unix64.asm'], VPX_ASFLAGS=NASM, LIBJPEG_TURBO_SIMD_FLAGS=NASM + ['-DPIC', '-DELF', '-D__x86_64__'], ICONV_LIBS=[], MOZ_EME_MODULES=[], MOZ_GLEAN_EXTRA_METRICS_FILES=[], MOZ_GLEAN_EXTRA_PINGS_FILES=[], MOZ_GLEAN_EXTRA_TAGS_FILES=[], MOZ_TELEMETRY_EXTRA_HISTOGRAM_FILES=[], MOZ_TELEMETRY_EXTRA_SCALAR_FILES=[], MOZ_TELEMETRY_EXTRA_EVENT_FILES=[])}
 DEFINES = {k: v for k, v in M.DEFINES.items() if k not in ('JS_STANDALONE', 'JS_WITHOUT_NSPR', 'MOZ_BUILD_APP')}
-DEFINES.update({k: 1 for k in 'MOZ_HAS_REMOTE MOZ_FFMPEG MOZ_TREE_FREETYPE MOZ_TREE_PIXMAN MOZ_HAVE_FREETYPE2 HAVE_FT_LOAD_SFNT_TABLE HAVE_FT_GLYPHSLOT_EMBOLDEN MOZ_SAMPLE_TYPE_FLOAT32 MOZ_PDF_PRINTING NS_PRINTING MOZ_PLACES MOZ_LOGGING FORCE_PR_LOG HAVE_STATVFS HAVE_MEMFD_CREATE MOZ_SELECTABLE_PROFILES MOZ_DEDICATED_PROFILES MOZ_BLOCK_PROFILE_DOWNGRADE MOZ_WIDGET_XEVYRON SK_BUILD_FOR_UNIX EGL_NO_PLATFORM_SPECIFIC_TYPES'.split()})
+DEFINES.update({k: 1 for k in 'MOZ_HAS_REMOTE MOZ_FFMPEG MOZ_TREE_FREETYPE MOZ_TREE_PIXMAN MOZ_HAVE_FREETYPE2 HAVE_FT_LOAD_SFNT_TABLE HAVE_FT_GLYPHSLOT_EMBOLDEN MOZ_SAMPLE_TYPE_FLOAT32 MOZ_PDF_PRINTING NS_PRINTING MOZ_PLACES MOZ_LOGGING FORCE_PR_LOG HAVE_STATVFS HAVE_MEMFD_CREATE MOZ_SELECTABLE_PROFILES MOZ_DEDICATED_PROFILES MOZ_BLOCK_PROFILE_DOWNGRADE MOZ_WIDGET_XEVYRON SK_BUILD_FOR_UNIX EGL_NO_PLATFORM_SPECIFIC_TYPES MOZ_WEBRTC MOZ_PEERCONNECTION MOZ_WEBRTC_ASSERT_ALWAYS MOZ_RAW'.split()})
 DEFINES.update(MOZ_BUILD_APP='browser', MOZ_DLL_PREFIX='"lib"', MOZ_DLL_SUFFIX='".so"', BROWSER_CHROME_URL='chrome://browser/content/browser.xhtml', BROWSER_CHROME_URL_QUOTED='"chrome://browser/content/browser.xhtml"', TARGET_XPCOM_ABI='"x86_64-gcc3"', MOZ_APP_UA_VERSION='"%s"' % version, MOZ_USER_DIR='".xevyron"', MOZ_DISTRIBUTION_ID='"org.xevyron"', FMT_API='', FMT_ENFORCE_COMPILE_STRING=1, FMT_USE_EXCEPTIONS=0, FMT_USE_LOCALE=0, FMT_USE_WRITE_CONSOLE=0)
 
 def substs(): return {k: '1' if v is True else v for k, v in ANSWERS.items() if v is not None and v is not False}
@@ -97,6 +97,13 @@ def describe():
         def emit_from_context(self, context):
             if 'TEST_HARNESS_FILES' in context: dict.__delitem__(context, 'TEST_HARNESS_FILES')
             return super().emit_from_context(context)
+    class Reader(BuildReader):
+        """The lists of WebRTC were made by a program and know only certain systems; the one that is most like this one is OpenBSD"""
+        def read_mozbuild(self, path, config, *a, **k):
+            at = M.norm(str(path))
+            config = like if any(x in at for x in ('/third_party/libwebrtc/', '/dom/media/webrtc/', '/dom/media/systemservices/')) and '/transport/third_party/' not in at else env
+            return super().read_mozbuild(path, config, *a, **k)
+    like = ConfigEnvironment.from_config_status(OBJ + '/config.status'); like.substs = type(like.substs)({**like.substs, 'OS_TARGET': 'OpenBSD'})
     from mozbuild.backend.fastermake import FasterMakeBackend
     class Files(FasterMakeBackend):
         """What lies beside the program: pages, scripts, settings, texts"""
@@ -106,7 +113,7 @@ def describe():
             shutil.rmtree(OBJ + '/faster', ignore_errors=True); os.makedirs(OBJ + '/faster/.deps')
             for base, m in self._install_manifests.items(): m.write(OBJ + '/faster/install_' + base.replace('/', '_')); got['install'][str(base)] = len(m)
         def consume_finished(self): self._write()
-    b = Backend(env); t = time.time(); every = list(Emitter(env).emit(BuildReader(env).read_topsrcdir())); b.consume(every); got['install'] = {}; Files(env).consume(every)
+    b = Backend(env); t = time.time(); every = list(Emitter(env).emit(Reader(env).read_topsrcdir())); b.consume(every); got['install'] = {}; Files(env).consume(every)
     pickle.dump(got, open(OBJ + '/described.pkl', 'wb')); inside = set(got['members']); mine = [f for f in got['files'] if f[0] in inside]
     print('described in %.0f s: %d folders with files, %d files to compile from %d sources; %d of them from %d sources belong to the library' % (time.time() - t, len({f[0] for f in got['files']}), len(got['files']), sum(len(f[4]) for f in got['files']), len(mine), sum(len(f[4]) for f in mine)))
     print('to be made by scripts: %d, XPIDL %d, IPDL %d, headers to hand out %d, Rust libraries %s' % (len(got['made']), sum(map(len, got['idl'].values())), sum(map(len, got['ipdl'][1:])) if got['ipdl'] else 0, len(got['exports']), got['rust']))
@@ -182,7 +189,7 @@ def generate():
     def one(m):
         outs = full(m)
         for o in outs: os.makedirs(os.path.dirname(o), exist_ok=True)
-        return run('made', '-'.join(outs)[len(OBJ):][:120], script=m['script'], method=m['method'], out=outs[0], args=m['inputs'] + m['flags'], named=dict(locale='en-US') if m['localized'] else {}, at=m['at'])
+        return run('made', '-'.join(outs)[len(OBJ):][:120], script=m['script'], method=m['method'], out=outs[0], args=m['inputs'] + m['flags'], named=dict(locale='en-US') if m['localized'] else {}, at=OBJ if m['script'].endswith('/file_generate_wrapper.py') else m['at'])
     late = {o for m in blocked for o in full(m)}; n = 0
     while left: # those whose inputs are there; then those that needed them
         open_ = {o for m in left for o in full(m)}; now = [m for m in left if not any(M.norm(i) in open_ for i in m['inputs']) ]

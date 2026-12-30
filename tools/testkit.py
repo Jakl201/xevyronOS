@@ -110,6 +110,7 @@ class Router(threading.Thread):
         super().__init__(daemon=True); self.net, self.delay, self.unicast, self.lease = net, delay, unicast, lease; self.silent = False; self.refuse = 0; self.heard = []; self.pings = 0; self.mac = bytes.fromhex('020102030405')
         self.srv = socket.create_server(('127.0.0.1', 0)); self.port = self.srv.getsockname()[1]; self.start()
     def ip(self, n): return socket.inet_aton(self.net + str(n))
+    def number(self, me): return 23 # which address a machine gets
     def said(self, kind): return [t for t, k, _ in self.heard if k == kind]
     def run(self):
         c = self.srv.accept()[0]; f = c.makefile('rb'); self.out = c
@@ -131,11 +132,11 @@ class Router(threading.Thread):
             if not self.silent: threading.Timer(self.delay, self.answer, (me, q, opt, self.net)).start()
     def answer(self, me, q, opt, net):
         if net != self.net: return # the cable has been plugged in somewhere else
-        kind = 2 if opt[53][0] == 1 else 5 if opt.get(50) == self.ip(23) and opt.get(54) == self.ip(1) and not self.refuse else 6
+        kind = 2 if opt[53][0] == 1 else 5 if opt.get(50) == self.ip(self.number(me)) and opt.get(54) == self.ip(1) and not self.refuse else 6
         if kind == 6: self.refuse = max(self.refuse - 1, 0)
-        a = b'\2' + q[1:8] + bytes(8) + (self.ip(23) if kind != 6 else bytes(4)) + self.ip(1) + bytes(4) + q[28:44] + bytes(192) + q[236:240] + bytes((53, 1, kind, 54, 4)) + self.ip(1)
+        a = b'\2' + q[1:8] + bytes(8) + (self.ip(self.number(me)) if kind != 6 else bytes(4)) + self.ip(1) + bytes(4) + q[28:44] + bytes(192) + q[236:240] + bytes((53, 1, kind, 54, 4)) + self.ip(1)
         if kind != 6: a += b'\x33\4' + self.lease.to_bytes(4, 'big') + b'\1\4\xff\xff\xff\0' + b'\3\4' + self.ip(1) + b'\6\x08' + self.ip(1) + self.ip(2) + b'\x0f\7example'
-        a += b'\xff'; u = struct.pack('>HHHH', 67, 68, 8 + len(a), 0) + a; one = self.unicast and kind != 6; self.packet(me if one else b'\xff' * 6, 17, self.ip(23) if one else b'\xff' * 4, u)
+        a += b'\xff'; u = struct.pack('>HHHH', 67, 68, 8 + len(a), 0) + a; one = self.unicast and kind != 6; self.packet(me if one else b'\xff' * 6, 17, self.ip(self.number(me)) if one else b'\xff' * 4, u)
 
 # ---------------------------------------------------------------- runner
 def run(name):

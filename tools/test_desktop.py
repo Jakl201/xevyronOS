@@ -547,6 +547,17 @@ def desktop_tcg(t):
     t.eq('two quick clicks are a double click even if the desktop gets to the second one much later', [zooms(.3, '600 600') for _ in range(3)], [True] * 3)
     t.eq('two slow ones are none even if it handles them together', [zooms(.7, '1200') for _ in range(2)], [False] * 2); v.key('alt-f4'); t.ok('closing', v.gone('Terminal', 10))
 
+@group(60, realtime=True)
+def microphone(t):
+    """Recording in the shell, and what the desktop shows of it. What a microphone hears is up to hda_model: here it is silence."""
+    v = t.desktop(extra=vm.sound('none', 'hda-duplex')); seen = lambda: ':microphone' in v.texts(part='bar'); size = lambda f: int((re.findall(r'\d+', v.sh('wc -c %s' % f)) or [0])[0])
+    t.ok('nobody listens at the beginning', not seen(), v.texts(part='bar')); a = time.time(); out = v.sh('record /home/a.wav 3', 20); took = time.time() - a
+    t.ok('record writes what it hears', 'loudest: 0 %' in out and '3 seconds' in out, out); t.ok('and takes as long as it is', 2.9 < took < 5, took); t.eq('all of it is in the file', size('/home/a.wav'), 44 + 3 * 192000); t.eq('which can be played', v.sh('play /home/a.wav', 12), '')
+    v.sh('record /home/b.wav 12 &'); t.ok('the menu bar shows that somebody listens', wait(seen, 4), v.texts(part='bar')); t.shot(v, 'microphone'); start(v, '/apps/settings', 'System Settings'); v.press('Sound', nth=0, where=lambda r: r[0] < 530)
+    t.ok('System Settings too', v.sees('Microphone') and v.sees('In use'), v.texts()); out = v.sh('record /home/c.wav 2', 12); t.ok('two programs can listen', 'loudest: 0 %' in out and size('/home/c.wav') == 44 + 2 * 192000, out); t.ok('it goes on for the other one', seen())
+    t.ok('and disappears at the end', wait(lambda: not seen(), 14), v.texts(part='bar')); t.ok('then the settings name the device', v.unseen('In use', timeout=4) and any('icrophone' in x or 'Line' in x for x in v.texts()), v.texts()); t.eq('the file is whole', size('/home/b.wav'), 44 + 12 * 192000); t.ok('a time that makes no sense', 'usage' in v.sh('record /home/d.wav 0')); v.close()
+    v = t.vm(cmdline='nogui', extra=vm.sound('none', 'hda-micro')); out = v.sh('record /tmp/a.wav 1', 12); t.ok('another card', 'loudest: 0 %' in out, out); v.close()
+    for what, more in (('a card that only plays', vm.sound('none')), ('no card at all', [])): v = t.vm(cmdline='nogui', extra=more); out = v.sh('record /tmp/a.wav 1', 12); t.ok(what, 'there is no microphone' in out, out); v.close()
 @group(100, realtime=True)
 def sound(t):
     """The sound card writes a file, which is then taken apart into its frequencies."""

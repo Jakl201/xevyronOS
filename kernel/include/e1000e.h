@@ -86,6 +86,7 @@ bool i219_phy_has_link(struct nic *n);
 #define  INT_RXT0           (1u << 7)
 #define RCTL        0x0100
 #define  RCTL_EN            (1u << 1)
+#define  RCTL_MPE           (1u << 4)       /* frames for all groups */
 #define  RCTL_BAM           (1u << 15)
 #define  RCTL_SECRC         (1u << 26)
 #define TCTL        0x0400

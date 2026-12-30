@@ -95,9 +95,9 @@ static struct owner new_owner(const struct inode *dir, u32 mode) {
     const struct proc *p = self();
     return p && p->cred.uid ? (struct owner){p->cred.uid, p->cred.gid, mode} : (struct owner){dir->own.uid, dir->own.gid, mode};
 }
-/* With DENY_OUTSIDE: its own pictures and texts, what is the same in every computer, how everything looks, and devices that give away nothing. */
+/* With DENY_OUTSIDE: its own pictures and texts, what is the same in every computer, how everything looks, and devices that give away nothing. The microphone has a word of its own, DENY_MICROPHONE. */
 static bool within(const struct proc *p, const char *path, bool write) {
-    static const char *const devices[] = {"null", "zero", "random", "urandom", "audio"};
+    static const char *const devices[] = {"null", "zero", "random", "urandom", "audio", "microphone"};
     size_t g = strlen(p->ground), h = strlen(p->cred.home);
     if (!strncmp(path, "/dev/", 5)) { for (int i = 0; i < (int)ARRAY_LEN(devices); i++) if (!strcmp(path + 5, devices[i])) return true; return false; }
     if (write) return false;

@@ -136,6 +136,7 @@ struct spawn_fd { i32 from, to; }; /* descriptor of the caller, and which one it
 #define DENY_CODE   32          /* running code it has made or loaded itself */
 #define DENY_OUTSIDE 64         /* whatever it was not handed: it opens nothing but the folder it was started from and what is part of the system, only to read, and
                                  * reaches no other program. For the parts of a program that handle what strangers have made. Brings DENY_FILES with it */
+#define DENY_MICROPHONE 128     /* listening; DENY_SOUND is about playing */
 struct cred { u32 uid, gid, caps, deny, ruid, pad; char home[128]; }; /* ruid: who has started a program with S_SETUID */
 
 /* SYS_limit: which, new value or LIMIT_KEEP -> the old one, 0 = no limit. Is passed on; only uid 0 can raise it again */
@@ -278,8 +279,10 @@ struct hwinfo { char maker[40], product[48], firmware[64]; u32 battery, cpus, cp
 #define INPUT_MOUSE 2
 
 /* ---- sound: 48 kHz, 16 bit, stereo samples are written to /dev/audio ---- */
-enum { AUDIO_INFO, AUDIO_VOLUME, AUDIO_MUTE };           /* argument: struct audioinfo *, 0..100, 0 or 1 */
+enum { AUDIO_INFO, AUDIO_VOLUME, AUDIO_MUTE, AUDIO_INPUT }; /* argument: struct audioinfo *, 0..100, 0 or 1, struct audioinput * */
 struct audioinfo { u32 present, volume, muted, playing; char device[48]; };
+/* What is read from /dev/microphone is in the same format. It listens from the first read() until everybody has closed it. */
+struct audioinput { u32 present, recording; char device[48]; };
 
 /* ---- whole disks ----
  * DISK_FIND: struct diskinfo *, how many -> their number. A live system starts its drivers for disks only now, which can take a while.
@@ -319,13 +322,18 @@ struct sockaddr { u32 ip; u16 port, pad; };              /* host byte order */
  * SOCK_NAME, SOCK_PEER: struct sockaddr *, or char[108] for a local one: where it is itself, and who is at the other end. A name that is empty: none
  * SOCK_ERROR: -> 0 or the negative error of a connection that was made in the background; it is told once
  * SOCK_KIND: -> SOCK_STREAM and so on. SOCK_WAITS, SOCK_SETWAITS: how long reading (lower half) and writing (upper half) may take in milliseconds, 0 = for ever
- * SOCK_OPTIONS, SOCK_SETOPTIONS: 16 bits, of which the kernel knows only SOCK_REUSE; the library remembers in the others what a program has asked for
+ * SOCK_OPTIONS, SOCK_SETOPTIONS: 16 bits, of which the kernel knows only SOCK_REUSE and SOCK_SHARE; the library remembers in the others what a program has asked for
  * SOCK_END: 1 = no more reading, 2 = no more writing, 3 = both. SOCK_PEEK: memory, size, struct sockaddr * or NULL -> bytes, which stay where they are. Both only for the network
  * SOCK_LINGER, SOCK_SETLINGER: what closing does with bytes that were not sent yet. 0 = they are sent in the background, 1 = they are thrown away and the connection
- * ends at once, more = closing waits for them, one second less than that at most */
-enum { SOCK_NAME, SOCK_PEER, SOCK_ERROR, SOCK_KIND, SOCK_WAITS, SOCK_SETWAITS, SOCK_OPTIONS, SOCK_SETOPTIONS, SOCK_END, SOCK_PEEK, SOCK_LINGER, SOCK_SETLINGER };
+ * ends at once, more = closing waits for them, one second less than that at most
+ * SOCK_JOIN, SOCK_LEAVE: address of a group of computers (224.0.0.0 to 239.255.255.255), for SOCK_DGRAM: what is sent to it arrives here too, up to SOCK_GROUPS of them
+ * SOCK_IP, SOCK_SETIP: what stands in the header of its packets, see SOCK_IP_DEFAULT. Only for the network */
+enum { SOCK_NAME, SOCK_PEER, SOCK_ERROR, SOCK_KIND, SOCK_WAITS, SOCK_SETWAITS, SOCK_OPTIONS, SOCK_SETOPTIONS, SOCK_END, SOCK_PEEK, SOCK_LINGER, SOCK_SETLINGER, SOCK_JOIN, SOCK_LEAVE, SOCK_IP, SOCK_SETIP };
 #define SOCK_ROOM 65536         /* bytes of a connection that wait to be sent, and as many to be read */
 #define SOCK_REUSE 1            /* SYS_bind: a connection that still uses the port is no hindrance */
+#define SOCK_SHARE 16           /* SYS_bind for SOCK_DGRAM, and SOCK_REUSE does the same there: several may have the port if all of them say so. The youngest gets what is sent to this computer, all get what is sent to many */
+#define SOCK_GROUPS 8
+#define SOCK_IP_DEFAULT 0x01010040u /* how many routers a packet may pass: bits 0 to 7, and 16 to 23 for groups; bits 8 to 15 type of service; bit 24: what goes to a group arrives at this computer too */
 #define IP4(a, b, c, d) ((u32)(a) << 24 | (u32)(b) << 16 | (u32)(c) << 8 | (u32)(d))
 struct netinfo {
     char name[16], driver[16];

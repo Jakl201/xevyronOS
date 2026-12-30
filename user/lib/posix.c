@@ -482,7 +482,7 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *f, int fd) {
 }
 int posix_spawnattr_init(posix_spawnattr_t *a) { *a = 0; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { return 0; }
-int posix_spawnattr_setdeny_np(posix_spawnattr_t *a, int deny) { if (deny & ~(DENY_NET | DENY_FILES | DENY_SOUND | DENY_SPAWN | DENY_SYSTEM | DENY_CODE | DENY_OUTSIDE)) return EINVAL; *a = deny; return 0; }
+int posix_spawnattr_setdeny_np(posix_spawnattr_t *a, int deny) { if (deny & ~(DENY_NET | DENY_FILES | DENY_SOUND | DENY_SPAWN | DENY_SYSTEM | DENY_CODE | DENY_OUTSIDE | DENY_MICROPHONE)) return EINVAL; *a = deny; return 0; }
 int posix_spawnattr_getdeny_np(const posix_spawnattr_t *a, int *deny) { *deny = *a; return 0; }
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *f, const posix_spawnattr_t *a, char *const argv[], char *const env[]) {
     struct spawn_opts o = {.fds = {0, 1, 2}, .envp = env, .flags = SPAWN_KEEP, .deny = a ? (u32)*a : 0};
@@ -585,6 +585,7 @@ int ioctl(int fd, unsigned long what, ...) {
     va_end(ap);
     if (what == TIOCGWINSZ) { i64 s = SC(ttyctl, fd, TTY_GETSIZE, 0); if (s <= 0) { errno = ENOTTY; return -1; } *(struct winsize *)p = (struct winsize){(unsigned short)s, (unsigned short)(s >> 16), 0, 0}; return 0; }
     if (what == SNDCTL_DSP_GETODELAY) { int n = CALL(fdctl, fd, FD_QUEUED, 0); if (n < 0) return -1; *(int *)p = n; return 0; }
+    if (what == SNDCTL_MICROPHONE_INFO) return CALL(audio, AUDIO_INPUT, p);
     if (what == FIONREAD) { i64 n = ret(SC(fdctl, fd, FD_READY)); if (n < 0) return -1; *(int *)p = (int)MIN(n, 0x7FFFFFFFl); return 0; }
     if (what == FIONBIO) { i64 f = SC(fdctl, fd, FD_FLAGS); return CALL(fdctl, fd, FD_SETFLAGS, *(int *)p ? f | O_NONBLOCK : f & ~O_NONBLOCK); }
     errno = EINVAL;
@@ -736,12 +737,45 @@ ssize_t writev(int fd, const struct iovec *v, int n) {
 }
 static int option_bit(int level, int name) {
     if (level == IPPROTO_TCP) return name == TCP_NODELAY ? NODELAY : 0;
-    return level != SOL_SOCKET ? 0 : name == SO_REUSEADDR ? SOCK_REUSE : name == SO_KEEPALIVE ? KEEPALIVE : name == SO_BROADCAST ? BROADCAST : 0;
+    return level != SOL_SOCKET ? 0 : name == SO_REUSEADDR ? SOCK_REUSE : name == SO_KEEPALIVE ? KEEPALIVE : name == SO_BROADCAST ? BROADCAST : name == SO_REUSEPORT ? SOCK_SHARE : 0;
 }
 static bool is_wait(int level, int name) { return level == SOL_SOCKET && (name == SO_RCVTIMEO || name == SO_SNDTIMEO); }
 static bool is_room(int level, int name) { return level == SOL_SOCKET && (name == SO_RCVBUF || name == SO_SNDBUF); }
+static int own_address(struct in_addr a) { /* is that this computer? */
+    struct netinfo i;
+    u32 ip = ntohl(a.s_addr);
+    return !ip || ip >> 24 == 127 || (!SC(netinfo, &i) && i.ip == ip);
+}
+static int ip_shift(int name) { return name == IP_TTL ? 0 : name == IP_TOS ? 8 : name == IP_MULTICAST_TTL ? 16 : name == IP_MULTICAST_LOOP ? 24 : -1; } /* in SOCK_IP */
+static int set_ip(int fd, int name, const void *v, socklen_t n) {
+    if (name == IP_ADD_MEMBERSHIP || name == IP_DROP_MEMBERSHIP || name == IP_MULTICAST_IF) {
+        const struct ip_mreq *m = v;
+        bool which = name == IP_MULTICAST_IF;
+        if (n < (which ? sizeof(struct in_addr) : sizeof *m)) { errno = EINVAL; return -1; }
+        if (!own_address(which && n < sizeof *m ? m->imr_multiaddr : m->imr_interface)) { errno = which ? EADDRNOTAVAIL : ENODEV; return -1; }
+        return which ? (CALL(sockctl, fd, SOCK_IP) < 0 ? -1 : 0) : CALL(sockctl, fd, name == IP_ADD_MEMBERSHIP ? SOCK_JOIN : SOCK_LEAVE, ntohl(m->imr_multiaddr.s_addr));
+    }
+    int at = ip_shift(name), x = !n ? 0 : n < sizeof(int) ? *(const u8 *)v : *(const int *)v; /* a byte is as good as a number */
+    if (at < 0) { errno = ENOPROTOOPT; return -1; }
+    if (at == 24) x = !!x;
+    if (x == -1 && (!at || at == 16)) x = SOCK_IP_DEFAULT >> at & 255;
+    if (!n || x < 0 || x > 255 || (!at && !x)) { errno = EINVAL; return -1; }
+    i64 how = SC(sockctl, fd, SOCK_IP);
+    return how < 0 ? (int)ret(how) : CALL(sockctl, fd, SOCK_SETIP, ((u32)how & ~(255u << at)) | (u32)x << at);
+}
+static int get_ip(int fd, int name, void *v, socklen_t *n) {
+    int at = ip_shift(name);
+    if (at < 0 && name != IP_MULTICAST_IF) { errno = ENOPROTOOPT; return -1; }
+    if (!*n) { errno = EINVAL; return -1; }
+    i64 how = SC(sockctl, fd, SOCK_IP);
+    if (how < 0) return (int)ret(how);
+    int x = at < 0 ? 0 : (int)(how >> at & 255);
+    if (*n >= sizeof x) { memcpy(v, &x, sizeof x); *n = sizeof x; } else { *(u8 *)v = (u8)x; *n = 1; }
+    return 0;
+}
 int setsockopt(int fd, int level, int name, const void *v, socklen_t n) {
     int bit = option_bit(level, name);
+    if (level == IPPROTO_IP) return set_ip(fd, name, v, n);
     if (n >= sizeof(struct timeval) && is_wait(level, name)) {
         const struct timeval *t = v;
         if (t->tv_usec < 0 || t->tv_usec >= 1000000) { errno = EDOM; return -1; }
@@ -761,6 +795,7 @@ int setsockopt(int fd, int level, int name, const void *v, socklen_t n) {
 }
 int getsockopt(int fd, int level, int name, void *v, socklen_t *n) {
     int bit = option_bit(level, name);
+    if (level == IPPROTO_IP) return get_ip(fd, name, v, n);
     if (level == SOL_SOCKET && name == SO_PEERCRED && *n >= sizeof(struct ucred)) { *n = sizeof(struct ucred); return CALL(local, LOCAL_PEER, fd, v); }
     if (is_wait(level, name) && *n >= sizeof(struct timeval)) {
         i64 all = SC(sockctl, fd, SOCK_WAITS);
@@ -838,6 +873,7 @@ const char *inet_ntop(int family, const void *a, char *s, socklen_t n) {
     if (strlcpy(s, t, n) >= n) { errno = ENOSPC; return NULL; }
     return s;
 }
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT, in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 int getaddrinfo(const char *host, const char *service, const struct addrinfo *want, struct addrinfo **out) {
     static const struct { const char *name; int port; } known[] = {{"http", 80}, {"https", 443}, {"ftp", 21}, {"ssh", 22}, {"domain", 53}, {"smtp", 25}, {"ntp", 123}};
     struct { struct addrinfo a; struct sockaddr_in s; char name[256]; } *r;

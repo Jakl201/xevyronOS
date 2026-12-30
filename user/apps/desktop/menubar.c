@@ -351,6 +351,11 @@ static void frame(struct ui *u) {
         if (u->pressed && r_has(R(x, 0, 33, BAR_H), u->mx, u->my)) status_toggle(status[i].id, x + 16);
         if (u->wheel && status[i].id == ST_VOLUME && r_has(r, u->mx, u->my)) volume_change(u->wheel * 4, false);
     }
+    if (heard.recording) { /* nobody listens in secret: this is there as long as a program has the microphone */
+        x -= 33;
+        g_round(&u->c, R(x + 4, 4, 25, BAR_H - 8), (BAR_H - 8) / 2, 0xFFFF9F0A);
+        sym_draw(&u->c, "microphone", (float)x + 16.5f, BAR_H / 2.f, 16, 0xFFFFFFFF);
+    }
     if (u->pressed && !nlv) { int t = title_at(u->mx, u->my); if (t >= 0) open_title(t); }
 }
 static bool bar_hit(struct layer *l, int x, int y) { return y < BAR_H; }
@@ -368,7 +373,8 @@ void bar_tick(void) {
     SC(netinfo, &net);
     wifi_tick();
     SC(audio, AUDIO_INFO, &snd);
-    int now_ = net.configured | net.up << 1 | net.wireless << 2 | air.there << 3 | (int)air.s.state << 4 | (air.s.signal > -67) << 8 | (air.s.signal > -78) << 9;
+    SC(audio, AUDIO_INPUT, &heard);
+    int now_ = net.configured | net.up << 1 | net.wireless << 2 | air.there << 3 | (int)air.s.state << 4 | (air.s.signal > -67) << 8 | (air.s.signal > -78) << 9 | (int)heard.recording << 10;
     if (!strcmp(t, clock_text) && was == now_ && old.volume == snd.volume && old.muted == snd.muted) return;
     strlcpy(clock_text, t, sizeof clock_text);
     was = now_;

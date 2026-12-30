@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.27 (2026-12-30)
+
+The microphone, and calls in Vulpes, the browser made from the source of Firefox. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **The microphone** of Intel HD Audio: one that is plugged in, or the one that is built in. Programs read `/dev/microphone`; applications need the new permission `microphone`. While anybody listens, the menu bar shows an orange sign, which no program can hide. `record FILE.wav` in the shell records. System Settings has a switch for each application.
+- **Calls in Vulpes** (WebRTC): sound and pictures between two browsers, encrypted from one end to the other, and data channels for texts and files. Pages can ask for the microphone, and Vulpes asks the user first. There is **no camera**: the system has no driver for one, so in a call one can be heard and can see the others.
+- **Multicast** for sockets: joining and leaving groups, IGMP version 2, the time to live and the type of service, and several sockets at one port (`SO_REUSEPORT`). Two computers in the same network find each other this way without telling their addresses to a page.
+- In the C library: `<endian.h>`, `IP_TOS` to `IP_DROP_MEMBERSHIP`, `IN_MULTICAST`, `in6addr_any` and `in6addr_loopback`; `struct timeval` is known after `<sys/types.h>`, and that after `<stdlib.h>`, as in other systems.
+
+Programs made for older versions run unchanged. The new version of the package Vulpes needs this version of the system.
+
 ## 0.26 (2026-12-29)
 
 WebGL in Vulpes, the browser made from the source of Firefox: pages can draw in three dimensions. No graphics card is used, the processor does all of it. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.

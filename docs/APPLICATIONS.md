@@ -50,6 +50,7 @@ An application may always show windows, read what is part of the system, use its
 | `network` | connections |
 | `files` | all files of the user, and reading what the windows of other applications show |
 | `sound` | playing sounds |
+| `microphone` | listening with the microphone; the menu bar shows it as long as it lasts |
 | `programs` | starting other programs |
 | `system` | volume, keyboard layout, resolution, restart, switching off |
 | `code` | running machine code that the application creates itself, as fast interpreters do |

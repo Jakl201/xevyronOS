@@ -12,6 +12,17 @@ def server(authority, name, answer, **kw):
     s = {k: kw.pop(k) for k in ('oldest', 'newest', 'weak') if k in kw}; kw.setdefault('hosts', [name]); return {443: town.pages(answer, town.context(authority.server(name, **kw), TMP, **s)), 80: town.pages(answer)}
 def tool_file(name, text):
     p = os.path.join(TMP, name); open(p, 'w', newline='\n').write(text); return p
+@group(90)
+def net_groups(t):
+    """Groups of computers (multicast): what goes over the wire, the questions of a router, and what comes from outside"""
+    import xevcc; from test_developer import with_files; from test_users import login; elf = TMP + '/groups'; t.eq('tools/xevcc.py makes the program', xevcc.compile_link(['-Wall', '-Wextra', '-Werror', '-o', elf, 'tools/xcc/groups.c']), 0)
+    net = town.Town({}); v = t.vm(image=with_files('groups', {'groups': elf}), snapshot=False, cmdline='nogui', wire=net.port); login(v, 'user', 'secret'); t.ok('the network is there', online(v)); seen = lambda n, kind, addr='239.1.2.3': wait(lambda: len([g for g in net.__dict__.get('groups', []) if g[2] == kind and g[1] == addr]) >= n and [g for g in net.groups if g[2] == kind and g[1] == addr], 10) or []
+    v.sh('chmod 755 /home/src/groups'); v.send('/home/src/groups &\n'); g = seen(1, 2); t.ok('whoever joins says so (IGMP)', g and g[0][0] == '01:00:5e:01:02:03' and g[0][3:6] == (1, 0xC0, b'\x94\4\0\0') and g[0][6][:1] == b'\x16' and g[0][6][4:8] == bytes([239, 1, 2, 3]) and not net.sum(g[0][6]), g)
+    u = seen(1, 17); t.ok('time to live and type of service', u and u[0][3:5] == (5, 0x20) and u[0][6][8:] == b'hello, group', u); q = b'\x11\x64\0\0\0\0\0\0'; q = q[:2] + net.sum(q).to_bytes(2, 'big') + q[4:]; h = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 28, 7, 0, 1, 2, 0, net.ip(1), bytes([224, 0, 0, 1]))
+    net.send(bytes.fromhex('01005e000001'), b'\x08\x00', h[:10] + net.sum(h).to_bytes(2, 'big') + h[12:] + q); t.eq('a router that asks gets one answer', len(seen(2, 2)), 2); t.ok('and none for groups of the own network', not [g for g in net.groups if g[2] == 2 and g[1].startswith('224.0.0.2') and g[1] != '224.0.0.2'], net.groups)
+    port = int.from_bytes(u[0][6][:2], 'big') if u else 1; net.datagram(bytes.fromhex('01005e010209'), net.net + '77', '239.1.2.9', 9, 5000, b'for others'); net.datagram(bytes.fromhex('01005e010203'), net.net + '77', '239.1.2.3', 9, 5000, b'from outside'); net.datagram(net.guest, net.net + '77', net.net + '23', 9, 5000, b'only you')
+    out = wait(lambda: (lambda o: o if 'the end' in o else '')(v.sh('cat /tmp/groups.txt')), 10) or v.sh('cat /tmp/groups.txt'); t.ok('what comes from outside arrives, and nothing of other groups', re.findall(r'got (.*)', out) == ['from outside', 'only you'], out)
+    t.ok('whoever leaves says so', any(g[2] == 2 and g[1] == '224.0.0.2' and g[6][:1] == b'\x17' for g in net.groups) or seen(1, 2, '224.0.0.2'), net.groups)
 def online(v): return wait(lambda: '192.168.178.23' in v.sh('ifconfig'), 10)
 
 @group(90)

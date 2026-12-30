@@ -63,9 +63,10 @@ def live_args(iso, how='cd', usb='qemu-xhci', mem=1024, **kw):
     return machine_args(mem, **kw) + ['-device', usb + ',id=usb', '-drive', 'if=none,id=boot,readonly=on,format=raw,file=' + iso + (',media=cdrom' if how == 'cd' else ''),
             '-device', 'ide-cd,drive=boot,bus=ide.0,bootindex=0' if how == 'cd' else 'usb-storage,id=boot-stick,drive=boot,bus=usb.0,port=1,removable=on,bootindex=0']
 
-def sound(backend):
-    """Arguments for a sound card (Intel HD Audio); backend: a QEMU audio driver with its options."""
-    return ['-audiodev', backend.replace(',', ',id=snd,', 1) if ',' in backend else backend + ',id=snd', '-device', 'ich9-intel-hda', '-device', 'hda-output,audiodev=snd']
+def sound(backend, codec='hda-output'):
+    """Arguments for a sound card (Intel HD Audio); backend: a QEMU audio driver with its options. hda-duplex and hda-micro have a microphone, which in
+    the tests always is the driver 'none' and hears silence: they never listen to the room of whoever runs them."""
+    return ['-audiodev', backend.replace(',', ',id=snd,', 1) if ',' in backend else backend + ',id=snd', '-device', 'ich9-intel-hda', '-device', codec + ',audiodev=snd']
 def host_sound():
     """The first audio driver that works on this computer, or 'none'. QEMU greets on its control port when everything is set up, and ends at once otherwise."""
     for b in ('dsound', 'coreaudio', 'pipewire', 'pa', 'alsa', 'sdl'):

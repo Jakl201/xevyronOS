@@ -262,6 +262,50 @@ if os.path.exists(FIREFOX + '/omni.ja'):
                 ('it moves', r'frames ([5-9]|\d\d+)'), ('a page can let it go', 'lost true'), ('in a worker', 'worker 0,255,0,255'), ('nothing outside of a buffer', 'outside true'), ('a wrong shader is refused', 'broken false true')):
             t.ok(what, any(re.fullmatch(want, x) for x in s), s)
         t.eq('no error in the page', [x for x in s if x.startswith('error')], []); t.eq('no crash', crashes(v), []); v.close(); discard(img)
+    CALLS = PREFS + b'user_pref("media.navigator.permission.disabled", true);\nuser_pref("media.autoplay.default", 0);\nuser_pref("dom.securecontext.allowlist", "calls.example");\nuser_pref("toolkit.scrollbox.smoothScroll", false);\n'
+    @group(240)
+    def firefox_calls(t):
+        """Calls inside of one page (WebRTC): texts and files, sound and pictures of a made up camera, encrypted from one end to the other, and what a page learns about this computer. The microphone hears silence: tools/firefox-calls.html"""
+        img = with_firefox('firefox_calls', {'page.html': beside('firefox-calls.html'), 'p/user.js': CALLS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True, extra=vm.sound('none', 'hda-duplex'))
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log'))
+        v.window('Calling', timeout=90); t.shot(v, 'firefox-calls'); wait(lambda: 'end' in said(), 60); s = said()
+        for what, want in (('a text from one end to the other', 'text Grüße, 世界'), ('three megabytes arrive as they were', r'file 3000000 true \d+ MB/s'), ('the page does not learn the address of this computer', 'told name'), ('one microphone, no camera', 'devices audioinput 1 videoinput 0'), ('a made up camera', 'stream audio video'),
+                ('its picture moves at the other end', r'picture 320x240 colors ([5-9]|\d\d) frames (1[5-9]|[23]\d) a second'), ('and is heard there', r'sound samples (4[5-9]|5[01]) energy true lost \d made up \d'), ('codecs', 'codecs audio/opus video/VP8'), ('what it could speak', r'kinds .*video/VP8 .*video/VP9 .*audio/opus .*'), ('the microphone', r'microphone running 48000 .+'), ('everything ends', 'end')):
+            t.ok(what, any(re.fullmatch(want, x) for x in s), s)
+        t.eq('no error in the page', [x for x in s if x.startswith('error')], []); t.eq('no crash', crashes(v), []); v.close(); discard(img)
+    @group(120)
+    def firefox_asks(t):
+        """A page that wants the microphone: the user is asked, and may say no. The menu bar shows when it is on"""
+        page = b"""<!doctype html><meta charset="utf-8"><title>Asking</title><body style="margin:0;background:#fff"><button id=b style="position:absolute;left:20px;top:300px;width:200px;height:60px">Microphone</button><script>
+            const say = (...x) => dump('SAID ' + x.join(' ') + '\\n'); let s; say('ready'); b.onclick = async () => { if (s) { s.getTracks().forEach(t => t.stop()); s = null; return say('stopped'); } try { say('asks'); s = await navigator.mediaDevices.getUserMedia({audio: true}); say('allowed ' + s.getAudioTracks()[0].label); } catch (e) { say('refused ' + e.name); } };</script>"""
+        img = with_firefox('firefox_asks', {'page.html': page, 'p/user.js': PREFS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True, extra=vm.sound('none', 'hda-duplex')); listens = lambda: ':microphone' in v.texts(part='bar')
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); wait(lambda: 'ready' in said(), 60); time.sleep(3)
+        w = v.still('Asking'); X, Y = w['x'], w['y']; blue = lambda: sum(b > 180 and g > 160 and r < 60 for r, g, b in picture(t.shot(v, 'firefox-asks')).crop((X + 608, Y + 182, X + 670, Y + 208)).getdata())
+        ask = lambda: v.click(X + 120, Y + 415); ask(); t.ok('the user is asked', wait(lambda: blue() > 600, 10), blue()); time.sleep(1); t.eq('and nothing happens before the answer', (said(), listens()), (['ready', 'asks'], False))
+        v.click(X + 565, Y + 196); t.ok('refused', wait(lambda: said()[-1] == 'refused NotAllowedError', 10), said()); t.ok('and nobody listens', not listens()); v.key('ctrl-r'); wait(lambda: said().count('ready') == 2, 10); time.sleep(1); ask(); t.ok('when the page is loaded again it may ask again', wait(lambda: blue() > 600, 10), blue()); time.sleep(1)
+        v.click(X + 640, Y + 196); t.ok('allowed', wait(lambda: said()[-1].startswith('allowed '), 10), said()); t.ok('the menu bar shows it', wait(listens, 5), v.texts(part='bar')); ask(); t.ok('and that it is off again', wait(lambda: 'stopped' in said() and not listens(), 10), (said(), v.texts(part='bar'))); t.eq('no crash', crashes(v), []); v.close(); discard(img)
+    @group(300)
+    def firefox_call_two(t):
+        """A call between two computers of a network, with sound and pictures in both directions. They find each other through a server, and by names (mDNS) instead of addresses: tools/firefox-call.html"""
+        import town; from urllib.parse import unquote; box = {'one': [], 'two': []}
+        def answer(path, host, how):
+            what, _, q = path.partition('?')
+            if what == '/put': to, _, x = q.partition('&'); box[to].append(unquote(x)); return 200, [], b''
+            if what == '/get': to, n = q.split('&'); return 200, ['Content-Type: application/json'], ('[%s]' % ','.join(box[to][int(n):])).encode()
+            return 200, ['Content-Type: text/html'], beside('firefox-call.html')
+        net = town.Hub({'calls.example': {80: town.pages(answer)}}, 2); vs = []
+        for i, me in enumerate(('one', 'two')):
+            img = with_firefox('firefox_call_' + me, {'p/user.js': CALLS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, wire=net.port, net='e1000e,mac=52:54:00:12:34:%02x' % (0x56 + i)); vs.append((v, img, me))
+        for v, _, _ in vs: t.ok('the network is there', wait(lambda: '192.168.178.2' in v.sh('ifconfig'), 15), v.sh('ifconfig'))
+        for v, _, me in vs[::-1]: v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p http://calls.example/#%s > /tmp/ff.log 2>&1 &' % me)
+        for v, _, me in vs: v.window('In a call', timeout=90); t.shot(v, 'firefox-call-' + me)
+        for v, img, me in vs:
+            said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); wait(lambda: 'end' in said(), 40); s = said()
+            for what, want in (('a connection', 'state connected'), ('pictures', r'picture (640x480|480x360|320x240) frames (1[2-9]|[23]\d)'), ('sound', r'sound (4[5-9]|5[01]) true lost \d'), ('a text', 'message goodbye' if me == 'two' else 'message hello from two'), ('the end', 'end')): t.ok('%s: %s' % (me, what), any(re.fullmatch(want, x) for x in s), s)
+            t.eq(me + ': no error', [x for x in s if x.startswith('error')], []); t.eq(me + ': no crash', crashes(v), [])
+        t.ok('only names were told, no addresses', box['one'] and box['two'] and all('.local ' in x for l in box.values() for x in l if '"candidate"' in x and ' typ host' in x), box)
+        t.ok('and asked for in the network', any(g[1] == '224.0.0.251' for g in net.__dict__.get('groups', [])), len(net.__dict__.get('groups', [])))
+        for v, img, _ in vs: v.close(); discard(img)
     @group(200)
     def firefox_dragging(t):
         """Files and text from other programs into a page, pictures and text of a page to other programs: tools/firefox-drag.html"""

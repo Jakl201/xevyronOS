@@ -11,6 +11,7 @@ struct protoent { char *p_name, **p_aliases; int p_proto; };
 #define AI_PASSIVE 1
 #define AI_CANONNAME 2
 #define AI_NUMERICHOST 4
+#define AI_ADDRCONFIG 32 /* asks for nothing: there are only IPv4 addresses anyway */
 #define AI_NUMERICSERV 1024
 #define NI_NUMERICHOST 1
 #define NI_NUMERICSERV 2

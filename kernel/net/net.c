@@ -99,23 +99,30 @@ static void arp_rx(const u8 *p, size_t n) {
 static struct pkt *pkt_new(size_t n) { struct pkt *p = kmalloc(sizeof *p + n); if (p) { p->next = NULL; p->len = (u32)n; } return p; }
 
 /* `frame` has room for Ethernet and IP headers in front of the payload at offset 34. */
-static int ip_tx(u32 src, u32 dst, u8 proto, u8 *frame, size_t payload) {
+static bool is_group(u32 ip) { return ip >> 28 == 14; }
+static bool loop(const u8 *frame, size_t len) {
+    struct pkt *p = pkt_new(len);
+    if (!p) return false;
+    memcpy(p->data, frame, len);
+    *loop_tail = p;
+    loop_tail = &p->next;
+    net_wake();
+    return true;
+}
+static int ip_tx(u32 src, u32 dst, u8 proto, u8 *frame, size_t payload, u32 how) { /* how: see SOCK_IP */
     struct ip *h = (void *)(frame + sizeof(struct eth));
     size_t len = sizeof(struct eth) + sizeof *h + payload;
-    *h = (struct ip){0x45, 0, bs16((u16)(sizeof *h + payload)), bs16(ip_id++), 0, 64, proto, 0, bs32(src), bs32(dst)}; /* a router on the way may divide it */
+    *h = (struct ip){0x45, (u8)(how >> 8), bs16((u16)(sizeof *h + payload)), bs16(ip_id++), 0, (u8)(is_group(dst) ? how >> 16 : how), proto, 0, bs32(src), bs32(dst)}; /* a router on the way may divide it */
     h->csum = bs16(fold(sum(h, sizeof *h, 0)));
-    if (dst >> 24 == 127 || (dst == my_ip && my_ip)) { /* loopback */
-        struct pkt *p = pkt_new(len);
-        if (!p) return -ENOMEM;
-        memcpy(p->data, frame, len);
-        *loop_tail = p;
-        loop_tail = &p->next;
-        net_wake();
-        return 0;
-    }
+    if (dst >> 24 == 127 || (dst == my_ip && my_ip)) return loop(frame, len) ? 0 : -ENOMEM;
     if (!dev || !dev->link(dev)) return -ENETDOWN;
     if (dst == 0xFFFFFFFF) return eth_tx(bcast, 0x800, frame, len) ? 0 : -EAGAIN;
     if (!my_ip) return -ENETUNREACH;
+    if (is_group(dst)) { /* the address of the adapters follows from that of the group */
+        u8 many[6] = {1, 0, 0x5E, dst >> 16 & 0x7F, (u8)(dst >> 8), (u8)dst};
+        if (how >> 24 & 1 && !loop(frame, len)) return -ENOMEM;
+        return !(how >> 16 & 255) || eth_tx(many, 0x800, frame, len) ? 0 : -EAGAIN;
+    }
     u32 hop = (dst & my_mask) == (my_ip & my_mask) ? dst : my_gw;
     if (!hop) return -ENETUNREACH;
     int s = arp_slot(hop);
@@ -148,6 +155,8 @@ struct sock {
     struct waitq q;
     struct pkt *rx, **rxt;  /* datagram queue */
     u32 rxn;
+    u32 how, group[SOCK_GROUPS]; /* see SOCK_IP; the groups it belongs to */
+    bool shared;            /* others may have the port as well, see SOCK_SHARE */
     /* TCP */
     enum tcp_state st;
     u32 una, nxt, wnd, iss, rcv, max_sent;
@@ -171,8 +180,8 @@ static bool seq_le(u32 a, u32 b) { return (i32)(a - b) <= 0; }
 
 static void sock_wake(struct sock *s) { wq_wake_all(&s->q); poll_notify(); }
 
-static bool port_used(int type, u16 port, bool reuse) { /* reuse: only by those who wait for somebody there */
-    for (struct sock *s = socks; s; s = s->next) if (s->type == type && s->lport == port && !s->parent && s->st != TIME_WAIT && !(reuse && s->st > LISTEN)) return true;
+static bool port_used(int type, u16 port, bool reuse) { /* reuse: only by those who wait for somebody there, or do not share it */
+    for (struct sock *s = socks; s; s = s->next) if (s->type == type && s->lport == port && !s->parent && s->st != TIME_WAIT && !(reuse && (s->st > LISTEN || s->shared))) return true;
     return false;
 }
 static u16 ephemeral(int type) {
@@ -182,6 +191,7 @@ static struct sock *sock_new(int type) {
     struct sock *s = kzalloc(sizeof *s);
     if (!s) return NULL;
     s->type = type;
+    s->how = SOCK_IP_DEFAULT;
     s->rxt = &s->rx;
     s->next = socks;
     socks = s;
@@ -209,7 +219,7 @@ static void dgram_deliver(struct sock *s, u32 ip, u16 port, const void *d, size_
 }
 
 /* ---- UDP and DHCP ---- */
-static int udp_tx(u32 src, u32 dst, u16 sport, u16 dport, const void *d, size_t n) {
+static int udp_tx(u32 src, u32 dst, u16 sport, u16 dport, const void *d, size_t n, u32 how) {
     if (n > MTU - 28) return -EMSGSIZE;
     u8 *f = kmalloc(42 + n);
     if (!f) return -ENOMEM;
@@ -218,7 +228,7 @@ static int udp_tx(u32 src, u32 dst, u16 sport, u16 dport, const void *d, size_t 
     memcpy(u + 1, d, n);
     u16 c = l4_csum(src, dst, 17, u, 8 + n);
     u->csum = bs16(c ? c : 0xFFFF);
-    int e = ip_tx(src, dst, 17, f, 8 + n);
+    int e = ip_tx(src, dst, 17, f, 8 + n, how);
     kfree(f);
     return e;
 }
@@ -243,7 +253,7 @@ static void dhcp_tx(u8 type) {
     }
     static const u8 tail[] = {12, 6, 'n', 'o', 'v', 'a', 'o', 's', 55, 3, 1, 3, 6, 255};
     memcpy(o, tail, sizeof tail);
-    udp_tx(0, 0xFFFFFFFF, 68, 67, &d, sizeof d);
+    udp_tx(0, 0xFFFFFFFF, 68, 67, &d, sizeof d, SOCK_IP_DEFAULT);
 }
 static void dhcp_lost(void) {
     if (my_ip) klog("net: the address is not valid any more\n");
@@ -313,16 +323,49 @@ static void dhcp_timer(u64 t) {
     dhcp_tx(dh.state == 2 ? 3 : 1);
 }
 
-static void udp_rx(u32 src, u32 dst, const u8 *p, size_t n) {
+static bool member(const struct sock *s, u32 group) {
+    for (int i = 0; i < SOCK_GROUPS; i++) if (s->group[i] == group) return true;
+    return false;
+}
+static void udp_rx(u32 src, u32 dst, const u8 *p, size_t n, bool many) {
     const struct udp *u = (const void *)p;
     if (n < 8 || bs16(u->len) < 8 || bs16(u->len) > n) return;
     n = bs16(u->len);
     if (u->csum && l4_csum(src, dst, 17, p, n)) return;
     if (bs16(u->dport) == 68) { dhcp_rx(p + 8, n - 8); return; }
     for (struct sock *s = socks; s; s = s->next)
-        if (s->type == SOCK_DGRAM && s->lport == bs16(u->dport) && (!s->lip || s->lip == dst) && (!s->rip || (s->rip == src && s->rport == bs16(u->sport)))) {
+        if (s->type == SOCK_DGRAM && s->lport == bs16(u->dport) && (many ? !is_group(dst) || member(s, dst) : !s->lip || s->lip == dst) && (!s->rip || (s->rip == src && s->rport == bs16(u->sport)))) {
             dgram_deliver(s, src, bs16(u->sport), p + 8, n - 8);
-            return;
+            if (!many) return;
+        }
+}
+
+/* ---- groups of computers: IGMP version 2 ----
+ * Routers ask now and then who still wants what is sent to a group, and switches listen. Groups of 224.0.0.x never leave the own network and need none of this. */
+static void igmp_tx(u8 type, u32 group) {
+    u8 f[14 + 24 + 8];
+    u32 dst = type == 0x17 ? 0xE0000002 : group;
+    u8 mac[6] = {1, 0, 0x5E, dst >> 16 & 0x7F, (u8)(dst >> 8), (u8)dst};
+    if (group >> 8 == 0xE00000 || !my_ip || !dev || !dev->link(dev)) return;
+    struct ip *h = (void *)(f + 14);
+    *h = (struct ip){0x46, 0xC0, bs16(32), bs16(ip_id++), 0, 1, 2, 0, bs32(my_ip), bs32(dst)};
+    memcpy(f + 34, "\x94\4\0\0", 4); /* every router on the way has to look at it */
+    h->csum = bs16(fold(sum(h, 24, 0)));
+    struct icmp m = {type, 0, 0, bs16((u16)(group >> 16)), bs16((u16)group)};
+    m.csum = bs16(fold(sum(&m, sizeof m, 0)));
+    memcpy(f + 38, &m, sizeof m);
+    eth_tx(mac, 0x800, f, sizeof f);
+}
+static bool wanted(u32 group) { for (struct sock *s = socks; s; s = s->next) if (member(s, group)) return true; return false; }
+static void igmp_rx(const u8 *p, size_t n) {
+    const struct icmp *m = (const void *)p;
+    if (n < 8 || m->type != 0x11 || fold(sum(p, n, 0))) return;
+    u32 asked = (u32)bs16(m->id) << 16 | bs16(m->seq);
+    for (struct sock *s = socks; s; s = s->next)
+        for (int i = 0; i < SOCK_GROUPS; i++) {
+            bool told = !s->group[i] || (asked && s->group[i] != asked);
+            for (struct sock *o = socks; o != s && !told; o = o->next) told = member(o, s->group[i]);
+            if (!told) igmp_tx(0x16, s->group[i]);
         }
 }
 
@@ -338,7 +381,7 @@ static void icmp_rx(u32 src, u32 dst, const u8 *p, size_t n) {
         r->type = 0;
         r->csum = 0;
         r->csum = bs16(fold(sum(r, n, 0)));
-        ip_tx(dst, src, 1, f, n);
+        ip_tx(dst, src, 1, f, n, SOCK_IP_DEFAULT);
         kfree(f);
     } else if (c->type == 0) {
         for (struct sock *s = socks; s; s = s->next) if (s->type == SOCK_ICMP && s->lport == bs16(c->id)) dgram_deliver(s, src, bs16(c->seq), p + 8, n - 8);
@@ -372,7 +415,7 @@ static void tcp_raw(u32 src, u32 dst, u16 sport, u16 dport, u32 seq, u32 ack, u8
         i += c;
     }
     t->csum = bs16(l4_csum(src, dst, 6, t, hl + n));
-    ip_tx(src, dst, 6, f, hl + n);
+    ip_tx(src, dst, 6, f, hl + n, s ? s->how : SOCK_IP_DEFAULT);
 }
 static void tcp_ctl(struct sock *s, u32 seq, u8 flags) {
     s->adv = BUF - s->rlen;
@@ -501,6 +544,7 @@ static void tcp_rx(u32 src, u32 dst, const u8 *p, size_t n) {
             if (!tcp_buffers(s)) { sock_free(s); return; }
             s->lip = dst; s->rip = src; s->lport = dp; s->rport = sp;
             s->parent = l;
+    s->how = l->how;
             l->naccept++;
             s->rcv = seq + 1;
             s->wnd = bs16(t->wnd);
@@ -650,10 +694,12 @@ static void ip_rx(const u8 *p, size_t n) {
     u32 src = bs32(h->src), dst = bs32(h->dst);
     bool bc = dst == 0xFFFFFFFF || (my_ip && dst == (my_ip | ~my_mask));
     bool offer = (dh.state == 1 || dh.state == 2) && h->proto == 17 && len >= hl + 8 && p[hl + 2] == 0 && p[hl + 3] == 68; /* may be sent to the address it is about */
-    if (my_ip && dst != my_ip && !bc && !offer && dst >> 24 != 127) return;
-    if (h->proto == 1 && !bc) icmp_rx(src, dst, p + hl, len - hl);
-    if (h->proto == 17) udp_rx(src, dst, p + hl, len - hl);
-    if (h->proto == 6 && !bc) tcp_rx(src, dst, p + hl, len - hl);
+    bool many = bc || is_group(dst);
+    if (my_ip && dst != my_ip && !many && !offer && dst >> 24 != 127) return;
+    if (h->proto == 2) igmp_rx(p + hl, len - hl);
+    if (h->proto == 1 && !many) icmp_rx(src, dst, p + hl, len - hl);
+    if (h->proto == 17) udp_rx(src, dst, p + hl, len - hl, many);
+    if (h->proto == 6 && !many) tcp_rx(src, dst, p + hl, len - hl);
 }
 void net_rx_frame(struct netdev *d, const void *f, size_t n) {
     const struct eth *e = f;
@@ -790,6 +836,7 @@ static int so_poll(struct file *f) {
 static void so_release(struct file *f) {
     struct sock *s = f->priv;
     s->open = false;
+    for (int i = 0; i < SOCK_GROUPS; i++) if (s->group[i]) sock_group(f, s->group[i], false);
     if (s->type != SOCK_STREAM) { sock_free(s); return; }
     if (s->st == LISTEN) {
         for (struct sock *c = socks; c; c = c->next)
@@ -821,9 +868,11 @@ int sock_create(int type, struct file **out) {
 int sock_bind(struct file *f, const struct sockaddr *a) {
     struct sock *s = f->priv;
     if (s->type == SOCK_ICMP || s->lport) return -EINVAL;
-    if (a->ip && a->ip >> 24 != 127 && a->ip != my_ip && a->ip != 0xFFFFFFFF) return -EADDRNOTAVAIL;
-    if (a->port && port_used(s->type, a->port, f->options & SOCK_REUSE)) return -EADDRINUSE;
-    s->lip = a->ip == 0xFFFFFFFF ? 0 : a->ip;
+    bool dgram = s->type == SOCK_DGRAM, all = a->ip == 0xFFFFFFFF || (dgram && is_group(a->ip)), share = f->options & (dgram ? SOCK_REUSE | SOCK_SHARE : SOCK_REUSE);
+    if (a->ip && a->ip >> 24 != 127 && a->ip != my_ip && !all) return -EADDRNOTAVAIL;
+    if (a->port && port_used(s->type, a->port, share)) return -EADDRINUSE;
+    s->shared = dgram && share;
+    s->lip = all ? 0 : a->ip;
     s->lport = a->port ? a->port : ephemeral(s->type);
     return 0;
 }
@@ -897,6 +946,20 @@ int sock_name(struct file *f, bool peer, struct sockaddr *a) {
 }
 int sock_error(struct file *f) { struct sock *s = f->priv; int e = s->err; s->err = 0; return e; }
 int sock_kind(struct file *f) { return ((struct sock *)f->priv)->type; }
+i64 sock_header(struct file *f, const u32 *set) { struct sock *s = f->priv; if (set) s->how = *set; return s->how; }
+int sock_group(struct file *f, u32 group, bool join) {
+    struct sock *s = f->priv;
+    if (s->type != SOCK_DGRAM || !is_group(group)) return -EINVAL;
+    if (join == member(s, group)) return join ? -EADDRINUSE : -EADDRNOTAVAIL;
+    bool first = join && !wanted(group);
+    for (int i = 0; i < SOCK_GROUPS; i++) if (s->group[i] == (join ? 0 : group)) {
+        s->group[i] = join ? group : 0;
+        if (first) igmp_tx(0x16, group);
+        if (!join && !wanted(group)) igmp_tx(0x17, group);
+        return 0;
+    }
+    return -ENOBUFS;
+}
 ssize_t sock_sendto(struct file *f, const void *b, size_t n, const struct sockaddr *a) {
     struct sock *s = f->priv;
     if (s->type == SOCK_STREAM) return so_write(f, b, n);
@@ -905,7 +968,7 @@ ssize_t sock_sendto(struct file *f, const void *b, size_t n, const struct sockad
     int e;
     if (s->type == SOCK_DGRAM) {
         if (!s->lport) s->lport = ephemeral(SOCK_DGRAM);
-        e = udp_tx(src, to, s->lport, a->port, b, n);
+        e = udp_tx(src, to, s->lport, a->port, b, n, s->how);
     } else { /* ICMP echo; the address port carries the sequence number */
         if (n > MTU - 28) return -EMSGSIZE;
         u8 *k = kmalloc(42 + n);
@@ -914,7 +977,7 @@ ssize_t sock_sendto(struct file *f, const void *b, size_t n, const struct sockad
         *c = (struct icmp){8, 0, 0, bs16(s->lport), bs16(a->port)};
         memcpy(c + 1, b, n);
         c->csum = bs16(fold(sum(c, 8 + n, 0)));
-        e = ip_tx(src, to, 1, k, 8 + n);
+        e = ip_tx(src, to, 1, k, 8 + n, s->how);
         kfree(k);
     }
     return e ? e : (ssize_t)n;

@@ -3,6 +3,7 @@
 
 struct netinfo net;
 struct audioinfo snd;
+struct audioinput heard;
 static struct panel apps_p, pop_p, note_p[4], hud_p, sw_p, ask_p;
 static int pop_id, closed_id;           /* which popover is (or was last) open */
 static u64 closed_at;

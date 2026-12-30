@@ -117,10 +117,10 @@ static void rings(struct nic *n) {
     wr(n, RDTR, 0);
     wr(n, RADV, 0);
     wr(n, RXCSUM, 0);
-    for (u32 i = 0; i < (n->kind == NIC_I219 ? 32 : 128); i++) wr(n, MTA + i * 4, 0); /* no groups: only our own address and broadcasts */
+    for (u32 i = 0; i < (n->kind == NIC_I219 ? 32 : 128); i++) wr(n, MTA + i * 4, 0); /* no filter: with RCTL_MPE all groups come through, and net.c sorts them */
     wr(n, TIPG, 0x00602008);
     wr(n, TCTL, TCTL_EN | TCTL_PSP | TCTL_CT | TCTL_COLD | TCTL_RTLC);
-    wr(n, RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC); /* buffers of 2 KB, the checksum is not stored */
+    wr(n, RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC); /* buffers of 2 KB, the checksum is not stored */
     if (n->kind == NIC_QUEUES) { queue_on(n, TXDCTL); queue_on(n, RXDCTL); }
     wr(n, RDT, NRX - 1);
 }

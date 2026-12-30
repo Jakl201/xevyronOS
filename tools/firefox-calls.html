@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><title>Calls</title>
+<!-- For the test firefox_calls: two ends of a call in one page. What it finds is written to the console, one line each beginning with SAID. -->
+<style>body { margin: 0; background: #fff; font: 14px sans-serif } video { width: 320px; height: 240px; background: #000; vertical-align: top }</style>
+<video id="mine" muted autoplay playsinline></video><video id="other" autoplay playsinline></video><p id="state">…</p>
+<script>
+const say = (...x) => { dump('SAID ' + x.join(' ') + '\n'); document.getElementById('state').textContent = x.join(' '); };
+const wait = ms => new Promise(r => setTimeout(r, ms)), late = (p, what, ms = 20000) => Promise.race([p, wait(ms).then(() => { throw new Error(what + ' took too long'); })]);
+const kinds = new Set();
+function pair() {
+  const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+  for (const [x, y] of [[a, b], [b, a]]) x.onicecandidate = e => { if (e.candidate && e.candidate.candidate) { kinds.add(/\.local /.test(e.candidate.candidate) ? 'name' : 'address'); y.addIceCandidate(e.candidate); } };
+  return [a, b];
+}
+async function agree(a, b) { await a.setLocalDescription(); await b.setRemoteDescription(a.localDescription); await b.setLocalDescription(); await a.setRemoteDescription(b.localDescription); }
+const connected = p => new Promise((yes, no) => { const look = () => p.connectionState == 'connected' ? yes() : p.connectionState == 'failed' && no(new Error('no connection')); p.onconnectionstatechange = look; look(); });
+const hash = async b => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', b)).slice(0, 4)).join('.');
+async function step(name, f) { try { await f(); } catch (e) { say('error', name, e.name, e.message); } }
+(async () => {
+  let a, b;
+  await step('data', async () => { // before anything is allowed: the page must not learn the address of this computer
+    [a, b] = pair(); const c = a.createDataChannel('texts'), there = new Promise(r => b.ondatachannel = e => r(e.channel)); await agree(a, b); await late(connected(a), 'the connection');
+    const d = await late(there, 'the channel'); d.binaryType = 'arraybuffer'; if (c.readyState != 'open') await late(new Promise(r => c.onopen = r), 'opening');
+    const next = () => late(new Promise(r => d.onmessage = e => r(e.data)), 'a message'); let n = next(); c.send('Grüße, 世界'); say('text', await n);
+    const whole = new Uint8Array(3000000); for (let i = 0; i < whole.length; i += 60000) crypto.getRandomValues(whole.subarray(i, i + 60000)); const parts = []; let got = 0;
+    const all = new Promise(r => d.onmessage = e => { parts.push(e.data); got += e.data.byteLength; if (got >= whole.length) r(); }), t = performance.now(); for (let i = 0; i < whole.length; i += 60000) c.send(whole.subarray(i, i + 60000)); await late(all, 'three megabytes', 40000);
+    say('file', got, await hash(whole) == await hash(await new Blob(parts).arrayBuffer()), Math.round(got / 1000 / (performance.now() - t)), 'MB/s'); say('told', [...kinds].sort().join('+')); a.close(); b.close();
+  });
+  await step('devices', async () => { const l = await navigator.mediaDevices.enumerateDevices(); say('devices', ['audioinput', 'videoinput'].map(k => k + ' ' + l.filter(d => d.kind == k).length).join(' ')); });
+  let s;
+  await step('stream', async () => { s = await late(navigator.mediaDevices.getUserMedia({audio: true, video: {width: 320, height: 240}, fake: true}), 'the camera'); document.getElementById('mine').srcObject = s; say('stream', s.getTracks().map(t => t.kind).sort().join(' ')); });
+  await step('call', async () => {
+    kinds.clear(); [a, b] = pair(); const v = document.getElementById('other'), rest = new MediaStream(); v.srcObject = rest; b.ontrack = e => rest.addTrack(e.track); s.getTracks().forEach(t => a.addTrack(t, s)); await agree(a, b); await late(connected(b), 'the call');
+    await late(new Promise(r => { const look = () => v.videoWidth ? r() : setTimeout(look, 50); look(); }), 'the picture'); const c = document.createElement('canvas'); c.width = 32; c.height = 24; const g = c.getContext('2d', {willReadFrequently: true}), seen = new Set();
+    const find = async () => { const o = {}; (await b.getStats()).forEach(x => { if (x.type == 'inbound-rtp') o[x.kind] = x; if (x.type == 'codec') (o.codecs ||= []).push(x.mimeType); }); return o; }, one = await find(), t = performance.now();
+    for (let i = 0; i < 40; i++) { g.drawImage(v, 0, 0, 32, 24); seen.add(Array.from(g.getImageData(4, 4, 1, 1).data).map(x => x >> 3).join()); await wait(100); }
+    const two = await find(), sec = (performance.now() - t) / 1000; say('picture', v.videoWidth + 'x' + v.videoHeight, 'colors', seen.size, 'frames', Math.round((two.video.framesDecoded - one.video.framesDecoded) / sec), 'a second');
+    say('sound', 'samples', Math.round((two.audio.totalSamplesReceived - one.audio.totalSamplesReceived) / sec / 1000), 'energy', two.audio.totalAudioEnergy > one.audio.totalAudioEnergy, 'lost', two.audio.packetsLost + two.video.packetsLost, 'made up', Math.round(100 * (two.audio.concealedSamples - one.audio.concealedSamples) / (two.audio.totalSamplesReceived - one.audio.totalSamplesReceived)));
+    say('codecs', [...new Set(two.codecs)].sort().join(' ')); document.title = 'Calling';
+  });
+  await step('kinds', async () => say('kinds', [...new Set(RTCRtpSender.getCapabilities('video').codecs.map(c => c.mimeType))].concat([...new Set(RTCRtpSender.getCapabilities('audio').codecs.map(c => c.mimeType))]).join(' ')));
+  await step('microphone', async () => { const m = await late(navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true}, fake: false}), 'the microphone'), x = new AudioContext(), n = x.createAnalyser(); x.createMediaStreamSource(m).connect(n); const label = m.getAudioTracks()[0].label; await wait(500); say('microphone', x.state, x.sampleRate, label); m.getTracks().forEach(t => t.stop()); await x.close(); });
+  say('end');
+})();
+</script>

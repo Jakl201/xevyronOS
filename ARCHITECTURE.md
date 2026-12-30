@@ -143,6 +143,7 @@ A program with `S_SETUID` does not become its owner when anything is denied to t
 
 - **Ports** are message queues with a name and fixed-size messages. The desktop uses one named `desktop`. Mouse movements that wait in a queue are joined, so a slow program never lags behind the pointer; a press or a release always keeps the place where it happened, and every event the time. Programs can fill a queue only up to three quarters; the rest is kept for input and for the news that a program has ended.
 - **Shared memory** can be opened only by its owner and by processes the owner names.
+- **Groups of computers** (multicast): a socket for datagrams joins one with `IP_ADD_MEMBERSHIP`. The adapter lets frames for all groups through, and `net.c` gives them to those who belong to the group. Routers are told with IGMP version 2, except for groups that never leave the own network. Several sockets may share a port if all of them agree; the youngest gets what is sent to this computer alone, all get what is sent to many.
 - **Local sockets** (`local.c`) connect programs in both directions and carry descriptors: whoever receives one has the same open file. A socket can wait in the queue of another one, or in its own, after all programs have closed it. When a socket is closed that is still on its way somewhere, the kernel looks which ones can be reached from a program and empties the rest.
 - Pipes, pseudo-terminals and futexes complete the set. `poll` waits for descriptors of any kind.
 - **A futex** is a number in memory that threads wait at. The kernel does not go by its address, but by what the address stands for: a place in a file, in shared memory, or in the memory of this one program. So two programs that see the same number at different addresses wake each other.
@@ -317,6 +318,8 @@ Applications use an immediate-mode toolkit (`user/lib/gui.h`): each frame, the p
 ## Sound
 
 The driver for Intel HD Audio looks for the outputs of the codec and plays one stream with 48 kHz. Each program that opens `/dev/audio` gets its own ring buffer; the driver mixes them in the interrupt handler. The stream stops when nobody plays anything. The volume is a system setting that the driver applies, so it works for every program. `FD_QUEUED` tells a program how much of its sound has not been played yet.
+
+It also looks for a microphone: a jack in which one is plugged, or the one that is built in. A second stream brings its sound to `/dev/microphone`, and every program that has opened it gets all of it. The stream runs from the first `read()` until the last of them has closed it. While it runs, the menu bar shows an orange sign that no program can hide. Programs need the permission `microphone`, which is not part of `sound`.
 
 The player Cinema uses this as its clock. One thread reads the file into two queues, one unpacks pictures (with threads of its own inside FFmpeg), one unpacks sound and hands it over a sixth of a second in advance. The window asks every few milliseconds how much has been heard, and shows the picture that belongs to this moment. If there is no sound, the clock of the system takes its place.
 

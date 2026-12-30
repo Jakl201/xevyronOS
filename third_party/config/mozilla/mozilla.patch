@@ -421,6 +421,106 @@
    FFmpegLibWrapper::LinkResult res = sFFVPXLib.Link();
    FFMPEGP_LOG("Link result: {}", ToString(res).c_str());
    if (res == FFmpegLibWrapper::LinkResult::Success) {
+--- a/dom/media/webrtc/libwebrtc_overrides/moz.build
++++ b/dom/media/webrtc/libwebrtc_overrides/moz.build
+@@ -42,7 +42,7 @@
+     "X11/extensions/Xrandr.h",
+ ]
+ 
+-if CONFIG["OS_TARGET"] == "OpenBSD":
++if CONFIG["OS_TARGET"] == "OpenBSD" and CONFIG["MOZ_WIDGET_TOOLKIT"] != "xevyron":
+     CXXFLAGS += CONFIG["MOZ_X11_CFLAGS"]
+     UNIFIED_SOURCES += [
+         "modules/desktop_capture/linux/x11/x_error_trap.cc",
+--- a/dom/media/webrtc/transport/third_party/nICEr/nicer.gyp
++++ b/dom/media/webrtc/transport/third_party/nICEr/nicer.gyp
+@@ -140,12 +140,12 @@
+                     'DARWIN',
+                 ],
+               }],
+-              [ 'os_bsd == 1', {
++              [ 'os_bsd == 1 or OS == "xevyron"', {
+                 'defines' : [
+                     'BSD',
+                 ],
+               }],
+-              [ 'OS == "mac" or OS == "ios" or os_bsd == 1', {
++              [ 'OS == "mac" or OS == "ios" or os_bsd == 1 or OS == "xevyron"', {
+                 'cflags_mozilla': [
+                     '-Wall',
+                     '-Wno-parentheses',
+--- a/dom/media/webrtc/transport/third_party/nICEr/src/stun/addrs-bsd.cpp
++++ b/dom/media/webrtc/transport/third_party/nICEr/src/stun/addrs-bsd.cpp
+@@ -18,6 +18,12 @@
+ #include <sys/ioctl.h>
+ #include <errno.h>
+ #include <netinet/in.h>
++#ifdef __xevyron__
++/* speaks IPv4 only */
++#define IN6_IFF_TEMPORARY 0
++#define stun_ifaddr_get_v6_flags(ifaddr) 0
++#define stun_ifaddr_is_disallowed_v6(flags) 0
++#else
+ #include <netinet6/in6_var.h>
+ 
+ static int
+@@ -54,6 +60,7 @@
+ stun_ifaddr_is_disallowed_v6(int flags) {
+   return flags & (IN6_IFF_ANYCAST | IN6_IFF_TENTATIVE | IN6_IFF_DUPLICATED | IN6_IFF_DETACHED | IN6_IFF_DEPRECATED);
+ }
++#endif
+ 
+ int stun_getaddrs_filtered(nr_local_addr addrs[], int maxaddrs, int *count)
+ {
+--- a/dom/media/webrtc/transport/third_party/nICEr/src/stun/stun.h
++++ b/dom/media/webrtc/transport/third_party/nICEr/src/stun/stun.h
+@@ -39,7 +39,7 @@
+ #else
+ #include <sys/param.h>
+ #include <sys/socket.h>
+-#ifndef LINUX
++#if !defined(LINUX) && !defined(__xevyron__)
+ #ifdef DARWIN
+ #include <net/if_var.h>
+ #endif
+@@ -50,7 +50,7 @@
+ #include <net/route.h>
+ #endif
+ #include <netinet/in.h>
+-#ifndef LINUX
++#if !defined(LINUX) && !defined(__xevyron__)
+ #include <net/if.h>
+ #include <netinet/in_var.h>
+ #endif
+--- a/dom/media/webrtc/transport/third_party/nrappkit/nrappkit.gyp
++++ b/dom/media/webrtc/transport/third_party/nrappkit/nrappkit.gyp
+@@ -91,12 +91,12 @@
+                     'DARWIN',
+                 ],
+               }],
+-              [ 'os_bsd == 1', {
++              [ 'os_bsd == 1 or OS == "xevyron"', {
+                 'defines' : [
+                     'BSD',
+                 ],
+               }],
+-              [ 'OS == "mac" or OS == "ios" or os_bsd == 1', {
++              [ 'OS == "mac" or OS == "ios" or os_bsd == 1 or OS == "xevyron"', {
+                 'cflags_mozilla': [
+                     '-Wall',
+                     '-Wno-parentheses',
+@@ -124,6 +124,11 @@
+                  'sources': [
+                       './src/port/darwin/include/csi_platform.h',
+                  ],
++              }],
++
++              ## Xevyron OS has no RPC
++              [ 'OS == "xevyron"', {
++                 'defines' : [ 'NO_REG_RPC=1', 'u_int32_t=uint32_t' ],
+               }],
+ 
+               ## Win
 --- a/gfx/2d/2D.h
 +++ b/gfx/2d/2D.h
 @@ -34,7 +34,8 @@
@@ -8067,7 +8167,7 @@
  #ifdef MOZ_WIDGET_COCOA
  class AutoCFTypeObject {
   public:
-@@ -628,8 +634,34 @@
+@@ -628,8 +634,37 @@
        ENVIRONMENT_STRING(aValue);
  }
  
@@ -8079,17 +8179,20 @@
 +  const int kAlways = XEV_DENY_SPAWN | XEV_DENY_SYSTEM;
 +  switch (aType) {
 +    case GeckoProcessType_Content:
-+      // It plays sounds itself, and compiles scripts. Pages from the drive of
-+      // the user have a process of their own, which reads their files.
++      // It plays and records sounds itself, and compiles scripts. Whether a
++      // page may hear the microphone is asked and shown by the parent process.
++      // Pages from the drive of the user have a process of their own, which reads
++      // their files.
 +      return kAlways | XEV_DENY_NET | (aIsFileContent ? 0 : XEV_DENY_OUTSIDE);
 +    case GeckoProcessType_RDD:
 +    case GeckoProcessType_Utility:
-+      return kAlways | XEV_DENY_NET | XEV_DENY_SOUND | XEV_DENY_CODE |
-+             XEV_DENY_OUTSIDE;
++      return kAlways | XEV_DENY_NET | XEV_DENY_SOUND |
++             XEV_DENY_MICROPHONE | XEV_DENY_CODE | XEV_DENY_OUTSIDE;
 +    case GeckoProcessType_Socket:
-+      return kAlways | XEV_DENY_FILES | XEV_DENY_SOUND | XEV_DENY_CODE;
++      return kAlways | XEV_DENY_FILES | XEV_DENY_SOUND |
++             XEV_DENY_MICROPHONE | XEV_DENY_CODE;
 +    default:
-+      return kAlways;
++      return kAlways | XEV_DENY_MICROPHONE;
 +  }
 +}
 +#endif
@@ -8275,7 +8378,7 @@
      "kai",
 --- /dev/null
 +++ b/media/libcubeb/src/cubeb_xevyron.c
-@@ -0,0 +1,518 @@
+@@ -0,0 +1,716 @@
 +/*
 + * Copyright © 2026 The Xevyron OS project
 + *
@@ -8286,7 +8389,12 @@
 + * two channels of 16 bits and mixes all programs. It has a queue for each
 + * writer. The driver takes one block out of it every 21 ms and is always three
 + * blocks ahead of what can be heard; if nothing was playing, it takes these
-+ * three at once. There is no input.
++ * three at once.
++ *
++ * /dev/microphone gives what the microphone hears in the same format. It is
++ * switched on by the first read() and off when nobody has it open any more. A
++ * stream in both directions works at the pace of its output, and both are made
++ * by the same clock.
 + */
 +#include "cubeb-internal.h"
 +#include "cubeb/cubeb.h"
@@ -8297,6 +8405,7 @@
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <math.h>
++#include <poll.h>
 +#include <pthread.h>
 +#include <stdbool.h>
 +#include <stdlib.h>
@@ -8314,6 +8423,8 @@
 +#define QUEUE_MAX (12 * BLOCK)    /* the queue holds 16, so write() never waits */
 +#define FIRST (4 * BLOCK)         /* less than three would begin with a gap */
 +#define NS_PER_BLOCK (BLOCK * 1000000000ull / RATE)
++#define KEEP_MAX (4 * BLOCK)      /* what waits of the input at most; what is
++                                     older is dropped */
 +
 +static struct cubeb_ops const xevyron_ops;
 +
@@ -8330,8 +8441,15 @@
 +  cubeb_stream_params params;
 +  cubeb_resampler * resampler;
 +  cubeb_mixer * mixer; /* for more than two channels */
-+  int fd;
++  int fd; /* -1 without output */
 +  uint32_t queue; /* so many frames are kept in the queue */
++
++  int mic; /* -1 without input */
++  cubeb_stream_params in_params;
++  int16_t * kept; /* what was read and not handed on yet */
++  uint32_t n_kept;
++  void * in; /* the same in the format of the stream */
++
 +  void * from;    /* what the callback gives, in the channels of the stream */
 +  void * two;     /* the same in two channels */
 +  int16_t * out;
@@ -8348,6 +8466,7 @@
 +  uint64_t taken;    /* of these the driver has so many, */
 +  uint64_t taken_at; /* since this time */
 +  uint64_t heard;    /* never goes back */
++  uint32_t waiting;  /* n_kept, for others than the thread */
 +};
 +
 +static uint64_t
@@ -8362,6 +8481,10 @@
 +static uint32_t
 +look(cubeb_stream * s)
 +{
++  if (s->fd < 0) { /* only input: written is what was handed on */
++    s->heard = s->written;
++    return 0;
++  }
 +  int bytes = 0;
 +  if (ioctl(s->fd, SNDCTL_DSP_GETODELAY, &bytes) || bytes < 0) {
 +    bytes = 0;
@@ -8444,6 +8567,105 @@
 +  return true;
 +}
 +
++/* ---- input ---- */
++/* Takes what the microphone has, without waiting. */
++static bool
++listen_now(cubeb_stream * s)
++{
++  for (;;) {
++    if (s->n_kept == KEEP_MAX) {
++      s->n_kept -= BLOCK;
++      memmove(s->kept, s->kept + BLOCK * 2, s->n_kept * 4);
++    }
++    ssize_t r = read(s->mic, s->kept + s->n_kept * 2,
++                     (size_t)(KEEP_MAX - s->n_kept) * 4);
++    if (r < 0 && errno == EINTR) {
++      continue;
++    }
++    if (r < 0 && errno == EAGAIN) {
++      return true;
++    }
++    if (r <= 0) {
++      LOG("/dev/microphone: error %d", r ? errno : 0);
++      return false;
++    }
++    s->n_kept += (uint32_t)r / 4;
++  }
++}
++
++/* Moves so many frames into s->in, in the channels of the stream. If there are
++ * less, silence comes first: from then on there is always enough. */
++static void
++hand_on(cubeb_stream * s, uint32_t frames)
++{
++  uint32_t have = s->n_kept < frames ? s->n_kept : frames,
++           silent = frames - have, channels = s->in_params.channels;
++  bool real = s->in_params.format == CUBEB_SAMPLE_FLOAT32NE;
++  for (uint32_t i = 0; i < frames; i++) {
++    int left = 0, right = 0;
++    if (i >= silent) {
++      left = s->kept[(i - silent) * 2];
++      right = s->kept[(i - silent) * 2 + 1];
++    }
++    if (channels == 1) {
++      left = (left + right) / 2;
++    }
++    for (uint32_t c = 0; c < channels; c++) {
++      int v = c ? right : left;
++      if (real) {
++        ((float *)s->in)[i * channels + c] = (float)v / 32768.0f;
++      } else {
++        ((int16_t *)s->in)[i * channels + c] = (int16_t)v;
++      }
++    }
++  }
++  s->n_kept -= have;
++  memmove(s->kept, s->kept + have * 2, s->n_kept * 4);
++}
++
++/* The thread of a stream that has only input. */
++static void *
++record(void * arg)
++{
++  cubeb_stream * s = arg;
++  cubeb_state end = CUBEB_STATE_STOPPED;
++
++  CUBEB_REGISTER_THREAD("xevyron microphone");
++  pthread_mutex_lock(&s->lock);
++  while (!s->stop) {
++    pthread_mutex_unlock(&s->lock);
++    bool good = listen_now(s);
++    uint32_t frames = s->n_kept;
++    long got = 0, given = (long)frames;
++    if (good && frames) {
++      hand_on(s, frames);
++      got = cubeb_resampler_fill(s->resampler, s->in, &given, NULL, 0);
++    } else if (good) {
++      /* stop() is noticed after this time at the latest */
++      struct pollfd p = {s->mic, POLLIN, 0};
++      poll(&p, 1, 20);
++    }
++    pthread_mutex_lock(&s->lock);
++    if (!good || got < 0) {
++      end = CUBEB_STATE_ERROR;
++      break;
++    }
++    s->written += frames;
++    if (frames && got < given) { /* the callback has had enough */
++      end = s->stop ? CUBEB_STATE_STOPPED : CUBEB_STATE_DRAINED;
++      break;
++    }
++  }
++  s->ended = end != CUBEB_STATE_STOPPED;
++  pthread_mutex_unlock(&s->lock);
++  if (end != CUBEB_STATE_STOPPED) {
++    s->state_callback(s, s->user_ptr, end);
++  }
++  CUBEB_UNREGISTER_THREAD();
++  return NULL;
++}
++
++/* ---- output, with input or without ---- */
 +static void *
 +play(void * arg)
 +{
@@ -8462,8 +8684,16 @@
 +    if (queued + BLOCK / 4 <= want) {
 +      long ask = (long)(want - queued);
 +      pthread_mutex_unlock(&s->lock);
-+      long got = cubeb_resampler_fill(s->resampler, NULL, NULL, s->from, ask);
++      long got = CUBEB_ERROR;
++      if (s->mic < 0) {
++        got = cubeb_resampler_fill(s->resampler, NULL, NULL, s->from, ask);
++      } else if (listen_now(s)) {
++        long given = ask;
++        hand_on(s, (uint32_t)ask);
++        got = cubeb_resampler_fill(s->resampler, s->in, &given, s->from, ask);
++      }
 +      pthread_mutex_lock(&s->lock);
++      s->waiting = s->n_kept;
 +      if (got < 0) {
 +        end = CUBEB_STATE_ERROR;
 +        break;
@@ -8529,6 +8759,9 @@
 +  if (s->fd >= 0) {
 +    close(s->fd); /* the driver plays what it has */
 +  }
++  if (s->mic >= 0) {
++    close(s->mic); /* and nobody listens any more */
++  }
 +  if (s->resampler) {
 +    cubeb_resampler_destroy(s->resampler);
 +  }
@@ -8537,10 +8770,18 @@
 +  }
 +  pthread_cond_destroy(&s->wake);
 +  pthread_mutex_destroy(&s->lock);
++  free(s->kept);
++  free(s->in);
 +  free(s->from);
 +  free(s->two);
 +  free(s->out);
 +  free(s);
++}
++
++static bool
++known(cubeb_sample_format format)
++{
++  return format == CUBEB_SAMPLE_FLOAT32NE || format == CUBEB_SAMPLE_S16NE;
 +}
 +
 +static int
@@ -8555,12 +8796,18 @@
 +  (void)stream_name;
 +  (void)input_device;
 +  (void)output_device;
-+  if (input_stream_params || !output_stream_params) {
-+    return CUBEB_ERROR_NOT_SUPPORTED;
++  cubeb_stream_params * in = input_stream_params, *out = output_stream_params;
++  if (!in && !out) {
++    return CUBEB_ERROR_INVALID_PARAMETER;
 +  }
-+  if (output_stream_params->format != CUBEB_SAMPLE_FLOAT32NE &&
-+      output_stream_params->format != CUBEB_SAMPLE_S16NE) {
++  if ((in && !known(in->format)) || (out && !known(out->format)) ||
++      (in && out && in->format != out->format)) {
 +    return CUBEB_ERROR_INVALID_FORMAT;
++  }
++  if (in && (in->channels < 1 || in->channels > 2 ||
++             (in->prefs & CUBEB_STREAM_PREF_LOOPBACK) ||
++             (out && in->rate != out->rate))) {
++    return CUBEB_ERROR_NOT_SUPPORTED;
 +  }
 +
 +  cubeb_stream * s = calloc(1, sizeof *s);
@@ -8570,7 +8817,8 @@
 +  s->context = context;
 +  s->user_ptr = user_ptr;
 +  s->state_callback = state_callback;
-+  s->params = *output_stream_params;
++  s->params = out ? *out : *in; /* without output only the rate counts */
++  s->fd = s->mic = -1;
 +  s->volume = 1;
 +  pthread_mutex_init(&s->lock, NULL);
 +  pthread_condattr_t steady;
@@ -8587,10 +8835,27 @@
 +                                  : (uint32_t)frames;
 +
 +  size_t most = QUEUE_MAX;
-+  s->from = calloc(most * s->params.channels, sizeof(float));
-+  s->two = calloc(most * 2, sizeof(float));
-+  s->out = calloc(most * 2, sizeof(int16_t));
-+  if (s->params.channels > 2) {
++  bool good = true;
++  if (out) {
++    s->from = calloc(most * s->params.channels, sizeof(float));
++    s->two = calloc(most * 2, sizeof(float));
++    s->out = calloc(most * 2, sizeof(int16_t));
++    good = s->from && s->two && s->out;
++  }
++  cubeb_stream_params device_in;
++  if (in) {
++    s->in_params = device_in = *in;
++    device_in.rate = RATE;
++    s->kept = calloc(KEEP_MAX * 2, sizeof(int16_t));
++    s->in = calloc(most * 2, sizeof(float));
++    /* The first read() switches it on, so whoever may not listen is told here
++     * and not in the thread. */
++    struct microphone_info info = {0};
++    s->mic = open("/dev/microphone", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    good = good && s->kept && s->in && s->mic >= 0 &&
++           !ioctl(s->mic, SNDCTL_MICROPHONE_INFO, &info) && info.present;
++  }
++  if (out && s->params.channels > 2) {
 +    s->mixer = cubeb_mixer_create(s->params.format, s->params.channels,
 +                                  s->params.layout, 2, CUBEB_LAYOUT_STEREO);
 +  }
@@ -8599,11 +8864,14 @@
 +  cubeb_stream_params device = s->params;
 +  device.rate = RATE;
 +  s->resampler = cubeb_resampler_create(
-+      s, NULL, &device, s->params.rate, data_callback, user_ptr,
++      s, in ? &device_in : NULL, out ? &device : NULL, s->params.rate,
++      data_callback, user_ptr,
 +      CUBEB_RESAMPLER_QUALITY_DESKTOP, CUBEB_RESAMPLER_RECLOCK_NONE);
-+  s->fd = open("/dev/audio", O_WRONLY | O_CLOEXEC);
-+  if (s->fd < 0 || !s->from || !s->two || !s->out || !s->resampler ||
-+      (s->params.channels > 2 && !s->mixer)) {
++  if (out) {
++    s->fd = open("/dev/audio", O_WRONLY | O_CLOEXEC);
++    good = good && s->fd >= 0 && (s->params.channels <= 2 || s->mixer);
++  }
++  if (!good || !s->resampler) {
 +    LOG("no stream, error %d", errno);
 +    xevyron_stream_destroy(s);
 +    return CUBEB_ERROR;
@@ -8626,7 +8894,7 @@
 +  }
 +  s->stop = s->ended = false;
 +  s->state_callback(s, s->user_ptr, CUBEB_STATE_STARTED);
-+  if (pthread_create(&s->thread, NULL, play, s)) {
++  if (pthread_create(&s->thread, NULL, s->fd < 0 ? record : play, s)) {
 +    s->state_callback(s, s->user_ptr, CUBEB_STATE_ERROR);
 +    return CUBEB_ERROR;
 +  }
@@ -8659,6 +8927,20 @@
 +  pthread_mutex_lock(&s->lock);
 +  look(s);
 +  *latency = (uint32_t)((s->written - s->heard) * s->params.rate / RATE);
++  pthread_mutex_unlock(&s->lock);
++  return CUBEB_OK;
++}
++
++static int
++xevyron_stream_get_input_latency(cubeb_stream * s, uint32_t * latency)
++{
++  if (s->mic < 0) {
++    return CUBEB_ERROR;
++  }
++  /* The driver hands over whole blocks, half a one on average. */
++  pthread_mutex_lock(&s->lock);
++  *latency = (uint32_t)((uint64_t)(s->waiting + BLOCK / 2) * s->params.rate /
++                        RATE);
 +  pthread_mutex_unlock(&s->lock);
 +  return CUBEB_OK;
 +}
@@ -8712,28 +8994,46 @@
 +  (void)context;
 +  collection->count = 0;
 +  collection->device = NULL;
-+  if (!(type & CUBEB_DEVICE_TYPE_OUTPUT)) {
-+    return CUBEB_OK;
-+  }
-+  cubeb_device_info * d = calloc(1, sizeof *d);
-+  if (!d) {
++  struct found {
++    cubeb_device_info device[2];
++    struct microphone_info mic;
++  } * f = calloc(1, sizeof *f);
++  if (!f) {
 +    return CUBEB_ERROR;
 +  }
-+  d->device_id = "/dev/audio";
-+  d->devid = (cubeb_devid)d->device_id;
-+  d->friendly_name = "Sound output";
-+  d->group_id = d->device_id;
-+  d->vendor_name = "";
-+  d->type = CUBEB_DEVICE_TYPE_OUTPUT;
-+  d->state = CUBEB_DEVICE_STATE_ENABLED;
-+  d->preferred = CUBEB_DEVICE_PREF_ALL;
-+  d->format = d->default_format = CUBEB_DEVICE_FMT_S16NE;
-+  d->max_channels = 2;
-+  d->default_rate = d->min_rate = d->max_rate = RATE;
-+  d->latency_lo = QUEUE_MIN;
-+  d->latency_hi = QUEUE_MAX;
-+  collection->device = d;
-+  collection->count = 1;
++  cubeb_device_info * d = f->device;
++  if (type & CUBEB_DEVICE_TYPE_OUTPUT) {
++    d->device_id = "/dev/audio";
++    d->friendly_name = "Sound output";
++    d->type = CUBEB_DEVICE_TYPE_OUTPUT;
++    d++;
++  }
++  if (type & CUBEB_DEVICE_TYPE_INPUT) {
++    int fd = open("/dev/microphone", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    if (fd >= 0) {
++      if (!ioctl(fd, SNDCTL_MICROPHONE_INFO, &f->mic) && f->mic.present) {
++        d->device_id = "/dev/microphone";
++        d->friendly_name = f->mic.name;
++        d->type = CUBEB_DEVICE_TYPE_INPUT;
++        d++;
++      }
++      close(fd);
++    }
++  }
++  collection->count = (size_t)(d - f->device);
++  while (d-- > f->device) {
++    d->devid = (cubeb_devid)d->device_id;
++    d->group_id = d->device_id;
++    d->vendor_name = "";
++    d->state = CUBEB_DEVICE_STATE_ENABLED;
++    d->preferred = CUBEB_DEVICE_PREF_ALL;
++    d->format = d->default_format = CUBEB_DEVICE_FMT_S16NE;
++    d->max_channels = 2;
++    d->default_rate = d->min_rate = d->max_rate = RATE;
++    d->latency_lo = QUEUE_MIN;
++    d->latency_hi = QUEUE_MAX;
++  }
++  collection->device = f->device; /* the beginning of f, which is freed */
 +  return CUBEB_OK;
 +}
 +
@@ -8792,6 +9092,7 @@
 +    .stream_stop = xevyron_stream_stop,
 +    .stream_get_position = xevyron_stream_get_position,
 +    .stream_get_latency = xevyron_stream_get_latency,
++    .stream_get_input_latency = xevyron_stream_get_input_latency,
 +    .stream_set_volume = xevyron_stream_set_volume,
 +};
 --- a/media/libcubeb/src/moz.build
@@ -8967,6 +9268,66 @@
  elif buildconfig.substs['OS_ARCH'] == 'Linux':
      link_service = {
          'type': 'nsNetworkLinkService',
+--- a/netwerk/moz.build
++++ b/netwerk/moz.build
+@@ -20,7 +20,9 @@
+ ]
+ 
+ if CONFIG["MOZ_SCTP"]:
+-    DIRS += ["sctp/src", "sctp/datachannel"]
++    DIRS += ["sctp/datachannel"]
++    if CONFIG["MOZ_WIDGET_TOOLKIT"] != "xevyron":  # it uses dcsctp only
++        DIRS += ["sctp/src"]
+ 
+ if CONFIG["NECKO_WIFI"]:
+     DIRS += ["wifi"]
+--- a/netwerk/sctp/datachannel/DataChannel.cpp
++++ b/netwerk/sctp/datachannel/DataChannel.cpp
+@@ -30,7 +30,9 @@
+ 
+ #include "DataChannel.h"
+ #include "DataChannelDcSctp.h"
+-#include "DataChannelUsrsctp.h"
++#ifndef MOZ_WIDGET_XEVYRON
++#  include "DataChannelUsrsctp.h"
++#endif
+ #include "DataChannelLog.h"
+ #include "DataChannelProtocol.h"
+ 
+@@ -103,12 +105,15 @@
+   MOZ_ASSERT(NS_IsMainThread());
+ 
+   RefPtr<DataChannelConnection> connection;
+-  if (Preferences::GetBool("media.peerconnection.sctp.use_dcsctp", false)) {
++#ifndef MOZ_WIDGET_XEVYRON
++  if (!Preferences::GetBool("media.peerconnection.sctp.use_dcsctp", false)) {
++    connection = new DataChannelConnectionUsrsctp(
++        aListener, aTarget, aHandler);  // Walks into a bar
++  } else
++#endif
++  {
+     connection = new DataChannelConnectionDcSctp(aListener, aTarget,
+                                                  aHandler);  // Walks into a bar
+-  } else {
+-    connection = new DataChannelConnectionUsrsctp(
+-        aListener, aTarget, aHandler);  // Walks into a bar
+   }
+   return connection->Init(aLocalPort, aNumStreams) ? Some(connection)
+                                                    : Nothing();
+--- a/netwerk/sctp/datachannel/moz.build
++++ b/netwerk/sctp/datachannel/moz.build
+@@ -16,8 +16,10 @@
+ SOURCES += [
+     "DataChannel.cpp",
+     "DataChannelDcSctp.cpp",
+-    "DataChannelUsrsctp.cpp",
+ ]
++
++if CONFIG["MOZ_WIDGET_TOOLKIT"] != "xevyron":
++    SOURCES += ["DataChannelUsrsctp.cpp"]
+ 
+ include("/ipc/chromium/chromium-config.mozbuild")
+ 
 --- a/netwerk/socket/neqo_glue/Cargo.toml
 +++ b/netwerk/socket/neqo_glue/Cargo.toml
 @@ -22,11 +22,13 @@
@@ -10066,6 +10427,18 @@
  
      DEFINES["USE_GLIB"] = "1"
      DEFINES["USE_OZONE"] = "1"
+--- a/third_party/libwebrtc/modules/desktop_capture/desktop_capturer.h
++++ b/third_party/libwebrtc/modules/desktop_capture/desktop_capturer.h
+@@ -11,6 +11,9 @@
+ #ifndef MODULES_DESKTOP_CAPTURE_DESKTOP_CAPTURER_H_
+ #define MODULES_DESKTOP_CAPTURE_DESKTOP_CAPTURER_H_
+ 
++#if defined(__xevyron__)
++#include <sys/types.h>  // pid_t
++#endif
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
 --- a/third_party/libwebrtc/modules/video_capture/video_capture_internal_impl_gn/moz.build
 +++ b/third_party/libwebrtc/modules/video_capture/video_capture_internal_impl_gn/moz.build
 @@ -99,7 +99,18 @@
@@ -10144,6 +10517,29 @@
 +
 +}  // namespace videocapturemodule
 +}  // namespace webrtc
+--- a/third_party/libwebrtc/rtc_base/byte_order.h
++++ b/third_party/libwebrtc/rtc_base/byte_order.h
+@@ -84,7 +84,7 @@
+ #error WEBRTC_ARCH_BIG_ENDIAN or WEBRTC_ARCH_LITTLE_ENDIAN must be defined.
+ #endif  // defined(WEBRTC_ARCH_LITTLE_ENDIAN)
+ 
+-#elif defined(WEBRTC_BSD) && !defined(__OpenBSD__)
++#elif defined(WEBRTC_BSD) && !defined(__OpenBSD__) && !defined(__xevyron__)
+ #include <sys/endian.h>
+ #elif defined(WEBRTC_POSIX)
+ #include <endian.h>
+--- a/third_party/libwebrtc/rtc_base/platform_thread.cc
++++ b/third_party/libwebrtc/rtc_base/platform_thread.cc
+@@ -61,7 +61,8 @@
+   // TODO(tommi): Switch to the same mechanism as Chromium uses for changing
+   // thread priorities.
+   return true;
+-#elif defined(WEBRTC_MOZILLA_BUILD) && defined(WEBRTC_LINUX)
++#elif defined(WEBRTC_MOZILLA_BUILD) && \
++    (defined(WEBRTC_LINUX) || defined(__xevyron__))
+   // Only realtime audio uses realtime scheduling in Firefox.
+   return true;
+ #else
 --- a/third_party/rust/bindgen/ir/ty.rs
 +++ b/third_party/rust/bindgen/ir/ty.rs
 @@ -232,7 +232,7 @@

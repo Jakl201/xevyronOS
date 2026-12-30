@@ -3,7 +3,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-struct timeval { time_t tv_sec; suseconds_t tv_usec; };
 #define FD_SETSIZE 1024
 typedef struct { unsigned long bits[FD_SETSIZE / 64]; } fd_set;
 static inline void __fd_zero(fd_set *s) { for (int i = 0; i < FD_SETSIZE / 64; i++) s->bits[i] = 0; }

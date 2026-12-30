@@ -16,6 +16,7 @@ static struct sysinfo si;
 static struct hwinfo hw;
 static struct statfs vol;
 static struct audioinfo snd;
+static struct audioinput heard;
 static bool no_net, other_net, dead_net; /* there is hardware for it, but no driver / but it does not answer */
 static bool safe;                       /* started without some of the drivers */
 static char gpu[64];
@@ -390,6 +391,10 @@ static int sound_page(struct ui *u, int y) {
     bool m = snd.muted;
     if (toggle(u, "Mute", NULL, &m)) SC(audio, AUDIO_MUTE, m);
     SC(audio, AUDIO_INFO, &snd);
+    SC(audio, AUDIO_INPUT, &heard);
+    heading(u, &y, "Input");
+    card(u, &y, 44);
+    fact(u, "Microphone", !heard.present ? "None was found" : heard.recording ? "In use" : heard.device);
     heading(u, &y, "Sounds");
     card(u, &y, 54 + 44);
     if (toggle(u, "Play interface sounds", "For notifications, the volume and emptying the Trash", &effects)) { apply_int("sounds", effects); if (effects) sound_play(SND_POP); }

@@ -34,6 +34,7 @@ struct sockaddr_storage { sa_family_t ss_family; char data[126]; };
 #define SO_RCVBUF 8
 #define SO_KEEPALIVE 9
 #define SO_LINGER 13 /* struct linger. Without it close() returns at once, and what was not sent yet is sent in the background */
+#define SO_REUSEPORT 15 /* for datagrams, where SO_REUSEADDR does the same: several sockets may have the port */
 #define SO_PEERCRED 17 /* struct ucred, AF_UNIX only */
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21

@@ -224,6 +224,7 @@ extern struct netinfo net;
 extern struct wifiview air;
 void wifi_tick(void);                   /* once a second */
 extern struct audioinfo snd;
+extern struct audioinput heard;                 /* whether somebody listens with the microphone */
 
 /* widgets.c */
 void widgets_init(void);
