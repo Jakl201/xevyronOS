@@ -579,7 +579,7 @@ static int scan(struct in *in, const char *fmt, va_list ap) {
                 else if (isdigit(c) || (hex && stage < 2 && l >= 'a' && l <= 'f')) any = true;
                 else if (c == '.' && !stage) stage = 1;
                 else if (l == (hex ? 'p' : 'e') && any && stage < 2) stage = 2;
-                else if (l == 'x' && !stage && n && t[n - 1] == '0' && !hex) { hex = true; any = false; }
+                else if (l == 'x' && !stage && !hex && (n == 1 || (n == 2 && !isdigit(*t))) && t[n - 1] == '0') { hex = true; any = false; }
                 else if (!any && !stage && l < 128 && strchr("infaty", l)) {}
                 else break;
                 t[n++] = (char)c;

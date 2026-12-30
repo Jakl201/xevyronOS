@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.28 (2026-12-30)
+
+Printers in the network, for the shell and for Vulpes, the browser made from the source of Firefox. This was tested with printers that a program on the test computer plays, **not with a real one yet**. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Printing on paper.** `print` finds the printers of the network by itself and needs no drivers: printers that know AirPrint or IPP Everywhere take whole documents. `print` alone lists them, `print FILE` sends a PDF, a JPEG or a text, with a number of copies, on both sides, without color or on another paper, if the printer can do it. Texts may contain the letters of Western Europe.
+- **Printers in the dialog of Vulpes**, beside "Save to PDF": with the papers, colors and sides that each of them offers. If a printer does not take a page, Vulpes says so.
+
+There are no printers at USB, none that want a password or an encrypted connection, and none that need a driver of their own. The other applications do not print yet.
+
+### Fixed
+
+- **`scanf` read "210x297" as one hexadecimal number.** A `0` before an `x` in the middle of a number was taken for the beginning of one. Programs that contain the C library have to be linked again.
+
+Programs made for older versions run unchanged. The new version of the package Vulpes needs this version of the system.
+
 ## 0.27 (2026-12-30)
 
 The microphone, and calls in Vulpes, the browser made from the source of Firefox. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.

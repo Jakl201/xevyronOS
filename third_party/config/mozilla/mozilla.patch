@@ -363,11 +363,12 @@
  struct SystemFontListEntry {
 --- a/dom/locales/en-US/chrome/layout/printing.properties
 +++ b/dom/locales/en-US/chrome/layout/printing.properties
-@@ -38,6 +38,7 @@
+@@ -38,6 +38,8 @@
  # when print previewing.
  #
  PERR_FAILURE=An error occurred while printing.
 +PERR_PDF_NOT_SAVED=The PDF could not be saved. There may be no space left on the drive.
++PERR_PRINTER_REFUSED=The printer did not take the document. It may be switched off, busy or out of order.
  
  PERR_ABORT=The print job was aborted, or canceled.
  PERR_NOT_AVAILABLE=Some printing functionality is not currently available.
@@ -11611,31 +11612,34 @@
        }
      }
  
-+    let pdfFailed = false;
++    let failed = null;
 +    let sourceBrowser =
 +      this.printPreviewEl.getSourceBrowsingContext()?.top.embedderElement;
      await window._initialized;
  
      // This seems like it should be handled automatically but it isn't.
-@@ -422,6 +425,7 @@
+@@ -422,6 +425,10 @@
        await this._doPrint(bc, settings);
      } catch (e) {
        console.error(e);
-+      pdfFailed = settings.printerName == PrintUtils.SAVE_TO_PDF_PRINTER;
++      failed =
++        settings.printerName == PrintUtils.SAVE_TO_PDF_PRINTER
++          ? "PERR_PDF_NOT_SAVED"
++          : "PERR_PRINTER_REFUSED";
      }
  
      if (settings.printerName == PrintUtils.SAVE_TO_PDF_PRINTER) {
-@@ -435,6 +439,9 @@
+@@ -435,6 +442,9 @@
      }
  
      window.close();
-+    if (pdfFailed && sourceBrowser) {
-+      PrintUtils.displayPdfError(sourceBrowser);
++    if (failed && sourceBrowser) {
++      PrintUtils.displayFailure(sourceBrowser, failed);
 +    }
      return true;
    },
  
-@@ -1660,7 +1667,8 @@
+@@ -1660,7 +1670,8 @@
      // the correct settings. Mac and Gtk support save to pdf functionality
      // in the native dialog, so it can be shown regardless.
      this.querySelector("#system-print").hidden =
@@ -11647,19 +11651,20 @@
    }
 --- a/toolkit/components/printing/content/printUtils.js
 +++ b/toolkit/components/printing/content/printUtils.js
-@@ -437,6 +437,16 @@
+@@ -437,6 +437,17 @@
      // PERR_FAILURE is the catch-all error message if we've gotten one that
      // we don't recognize.
      return "FAILURE";
 +  },
 +
-+  // A PDF that could not be written, which would otherwise pass unnoticed.
-+  displayPdfError(browser) {
++  // A PDF that could not be written, or a printer that did not take it, which
++  // would otherwise pass unnoticed.
++  displayFailure(browser, name) {
 +    Services.prompt.asyncAlert(
 +      browser.browsingContext,
 +      Services.prompt.MODAL_TYPE_TAB,
 +      this._bundle.GetStringFromName("print_error_dialog_title"),
-+      this._bundle.GetStringFromName("PERR_PDF_NOT_SAVED")
++      this._bundle.GetStringFromName(name)
 +    );
    },
  
@@ -12895,19 +12900,26 @@
 +#endif  // widget_xevyron_Keys_h
 --- /dev/null
 +++ b/widget/xevyron/Printing.cpp
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,418 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +#include "Printing.h"
 +
++#include <errno.h>
++#include <spawn.h>
 +#include <string.h>
 +#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
 +
 +#include "mozilla/gfx/PrintTargetPDF.h"
 +#include "nsDirectoryServiceDefs.h"
 +#include "nsDirectoryServiceUtils.h"
++#include "mozilla/Mutex.h"
++#include "nsPrinterBase.h"
++#include "nsPrintfCString.h"
 +#include "nsIInputStream.h"
 +#include "nsIOutputStream.h"
 +#include "nsISeekableStream.h"
@@ -12932,8 +12944,11 @@
 +nsDeviceContextSpecXevyron::Init(nsIPrintSettings* aSettings,
 +                                 bool aIsPrintPreview) {
 +  mPrintSettings = aSettings;
-+  if (!aIsPrintPreview && aSettings->GetOutputDestination() ==
-+                              nsIPrintSettings::kOutputDestinationPrinter) {
++  mToPrinter = !aIsPrintPreview && aSettings->GetOutputDestination() ==
++                                       nsIPrintSettings::kOutputDestinationPrinter;
++  nsString printer;
++  aSettings->GetPrinterName(printer);
++  if (mToPrinter && printer.IsEmpty()) {
 +    return NS_ERROR_GFX_PRINTER_NO_PRINTER_AVAILABLE;
 +  }
 +  return NS_OK;
@@ -12953,9 +12968,11 @@
 +  }
 +
 +  nsString path;
-+  mPrintSettings->GetToFileName(path);
++  if (!mToPrinter) {
++    mPrintSettings->GetToFileName(path);
++  }
 +  nsCOMPtr<nsIFile> part;
-+  if (path.IsEmpty()) {  // a preview
++  if (path.IsEmpty()) {  // a preview, or what a printer gets
 +    if (NS_FAILED(NS_GetSpecialDirectory(NS_OS_TEMP_DIR,
 +                                         getter_AddRefs(part))) ||
 +        NS_FAILED(part->Append(u"print.pdf.part"_ns))) {
@@ -12996,7 +13013,256 @@
 +             : NS_OK;
 +}
 +
++// Runs /bin/print and waits for it, so it must not be the main thread.
++static nsresult RunPrint(const nsTArray<nsCString>& aArgs, nsACString& aOut) {
++  MOZ_ASSERT(!NS_IsMainThread());
++  nsTArray<char*> argv;
++  argv.AppendElement(const_cast<char*>("print"));
++  for (const auto& arg : aArgs) {
++    argv.AppendElement(const_cast<char*>(arg.get()));
++  }
++  argv.AppendElement(nullptr);
++  int ends[2];
++  if (pipe(ends)) {
++    return NS_ERROR_FAILURE;
++  }
++  posix_spawn_file_actions_t actions;
++  posix_spawn_file_actions_init(&actions);
++  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
++  pid_t pid;
++  const int err = posix_spawn(&pid, "/bin/print", &actions, nullptr,
++                              argv.Elements(), environ);
++  posix_spawn_file_actions_destroy(&actions);
++  close(ends[1]);
++  if (err) {
++    close(ends[0]);
++    return NS_ERROR_FILE_NOT_FOUND;
++  }
++  char buf[4096];
++  for (ssize_t n;;) {
++    n = read(ends[0], buf, sizeof(buf));
++    if (n > 0) {
++      aOut.Append(buf, n);
++    } else if (!n || errno != EINTR) {
++      break;
++    }
++  }
++  close(ends[0]);
++  int status = 0;
++  while (waitpid(pid, &status, 0) < 0) {
++    if (errno != EINTR) {
++      return NS_ERROR_FAILURE;
++    }
++  }
++  return WIFEXITED(status) && !WEXITSTATUS(status) ? NS_OK : NS_ERROR_FAILURE;
++}
++
++class nsPrinterXevyron final : public nsPrinterBase {
++ public:
++  nsPrinterXevyron(const mozilla::CommonPaperInfoArray* aPapers,
++                   const nsAString& aName)
++      : nsPrinterBase(aPapers), mName(aName) {}
++
++  NS_IMETHOD GetName(nsAString& aName) override {
++    aName = mName;
++    return NS_OK;
++  }
++  NS_IMETHOD GetSystemName(nsAString& aName) override { return GetName(aName); }
++
++  bool SupportsDuplex() const override { return Can("duplex"_ns); }
++  bool SupportsColor() const override { return Can("color"_ns); }
++  bool SupportsMonochrome() const override { return true; }
++  bool SupportsCollation() const override { return false; }
++  MarginDouble GetMarginsForPaper(nsString) const override;
++  PrinterInfo CreatePrinterInfo() const override;
++
++ private:
++  ~nsPrinterXevyron() = default;
++
++  // What it says about itself: the words for what it can do, and its papers
++  struct Answer {
++    bool mAsked = false;
++    nsTArray<nsCString> mCan;
++    nsTArray<nsCString> mPapers;
++  };
++  const Answer& Ask(const mozilla::MutexAutoLock&) const;
++  bool Can(const nsACString& aWord) const;
++
++  const nsString mName;
++  mutable mozilla::Mutex mMutex{"nsPrinterXevyron"};
++  mutable Answer mAnswer;
++};
++
++RefPtr<nsIPrinter> nsPrinterListXevyron::CreatePrinter(
++    PrinterInfo aInfo) const {
++  return MakeRefPtr<nsPrinterXevyron>(mCommonPaperInfo, aInfo.mName);
++}
++
++nsTArray<nsPrinterListBase::PrinterInfo> nsPrinterListXevyron::Printers()
++    const {
++  nsTArray<PrinterInfo> list;
++  nsAutoCString out;
++  if (NS_SUCCEEDED(RunPrint({"-t"_ns}, out))) {
++    for (const auto& line : out.Split('\n')) {
++      nsTArray<nsCString> parts;
++      for (const auto& part : line.Split('\t')) {
++        parts.AppendElement(part);
++      }
++      // Firefox makes PDF files, so other printers would only disappoint.
++      if (parts.Length() > 2 && StringBeginsWith(parts[2], "pdf "_ns)) {
++        list.AppendElement(PrinterInfo{NS_ConvertUTF8toUTF16(parts[0])});
++      }
++    }
++  }
++  return list;
++}
++
++Maybe<nsPrinterListBase::PrinterInfo> nsPrinterListXevyron::PrinterByName(
++    nsString aName) const {
++  for (auto& info : Printers()) {
++    if (info.mName == aName) {
++      return Some(std::move(info));
++    }
++  }
++  return Nothing();
++}
++
++const nsPrinterXevyron::Answer& nsPrinterXevyron::Ask(
++    const MutexAutoLock&) const {
++  if (!mAnswer.mAsked) {
++    mAnswer.mAsked = true;
++    nsAutoCString out;
++    if (NS_SUCCEEDED(RunPrint(
++            {"-t"_ns, "-p"_ns, NS_ConvertUTF16toUTF8(mName)}, out))) {
++      out.Trim("\n");
++      int part = 0;
++      for (const auto& piece : out.Split('\t')) {
++        if (part == 2 || part == 3) {
++          for (const auto& word : piece.Split(' ')) {
++            if (!word.IsEmpty()) {
++              (part == 2 ? mAnswer.mCan : mAnswer.mPapers).AppendElement(word);
++            }
++          }
++        }
++        ++part;
++      }
++    }
++  }
++  return mAnswer;
++}
++
++bool nsPrinterXevyron::Can(const nsACString& aWord) const {
++  MutexAutoLock lock(mMutex);
++  return Ask(lock).mCan.Contains(aWord);
++}
++
++// Printers do not reach the edge of the paper. 4.2 mm is what most of them say.
++nsPrinterBase::MarginDouble nsPrinterXevyron::GetMarginsForPaper(
++    nsString) const {
++  return MarginDouble(12, 12, 12, 12);
++}
++
++// "iso_a4_210x297mm" or "na_letter_8.5x11in" (PWG 5101.1) -> in points
++static Maybe<gfx::SizeDouble> SizeOfPaper(const nsCString& aName) {
++  const int32_t at = aName.RFindChar('_');
++  if (at == kNotFound || StringBeginsWith(aName, "custom_m"_ns)) {
++    return Nothing();
++  }
++  double w = 0, h = 0;
++  char unit[3] = "";
++  if (sscanf(aName.get() + at + 1, "%lfx%lf%2s", &w, &h, unit) != 3) {
++    return Nothing();
++  }
++  const double points = !strcmp(unit, "mm")   ? 72 / 25.4
++                        : !strcmp(unit, "in") ? 72.0
++                                              : 0;
++  w *= points;
++  h *= points;
++  if (!(w >= 36 && h >= 36 && w <= 14400 && h <= 14400)) {
++    return Nothing();
++  }
++  return Some(gfx::SizeDouble(w, h));
++}
++
++nsPrinterBase::PrinterInfo nsPrinterXevyron::CreatePrinterInfo() const {
++  nsTArray<nsCString> names;
++  {
++    MutexAutoLock lock(mMutex);
++    names = Ask(lock).mPapers.Clone();
++  }
++  if (names.IsEmpty()) {
++    names.AppendElement("iso_a4_210x297mm"_ns);
++    names.AppendElement("na_letter_8.5x11in"_ns);
++  }
++  PrinterInfo info;
++  nsTArray<nsCString> seen;
++  for (const auto& name : names) {
++    const auto size = SizeOfPaper(name);
++    if (!size || seen.Contains(name)) {
++      continue;
++    }
++    seen.AppendElement(name);
++    nsString shown;
++    if (const PaperInfo* common = FindCommonPaperSize(*size)) {
++      shown = common->mName;
++    } else {
++      CopyASCIItoUTF16(name, shown);
++    }
++    info.mPaperList.AppendElement(
++        PaperInfo(NS_ConvertASCIItoUTF16(name), shown, *size,
++                  Some(MarginDouble(12, 12, 12, 12))));
++  }
++  info.mDefaultSettings.mPrinter = mName;
++  if (!info.mPaperList.IsEmpty()) {
++    info.mDefaultSettings.mPaperInfo = info.mPaperList[0];
++  }
++  info.mDefaultSettings.mPrintInColor = SupportsColor();
++  return info;
++}
++
 +RefPtr<PrintEndDocumentPromise> nsDeviceContextSpecXevyron::EndDocument() {
++  if (mToPrinter) {
++    nsString text;
++    nsTArray<nsCString> args;
++    mPrintSettings->GetPrinterName(text);
++    args.AppendElement("-p"_ns);
++    args.AppendElement(NS_ConvertUTF16toUTF8(text));
++    args.AppendElement("-j"_ns);
++    if (mTitle.IsEmpty()) {
++      args.AppendElement("Document"_ns);
++    } else {
++      args.AppendElement(NS_ConvertUTF16toUTF8(mTitle));
++    }
++    int32_t number = 1;
++    mPrintSettings->GetNumCopies(&number);
++    args.AppendElement("-n"_ns);
++    args.AppendElement(nsPrintfCString("%d", number));
++    mPrintSettings->GetDuplex(&number);
++    if (number != nsIPrintSettings::kDuplexNone) {
++      args.AppendElement(number == nsIPrintSettings::kDuplexFlipOnShortEdge
++                             ? "-2s"_ns
++                             : "-2"_ns);
++    }
++    if (!mPrintSettings->GetPrintInColor()) {
++      args.AppendElement("-g"_ns);
++    }
++    mPrintSettings->GetPaperId(text);
++    if (SizeOfPaper(NS_ConvertUTF16toUTF8(text))) {
++      args.AppendElement("-m"_ns);
++      args.AppendElement(NS_ConvertUTF16toUTF8(text));
++    }
++    args.AppendElement(mPart->NativePath());
++    return EndDocumentAsync(
++        __func__, [part = std::move(mPart), args = std::move(args)] {
++          nsresult rv = CheckComplete(part);
++          if (NS_SUCCEEDED(rv)) {
++            nsAutoCString out;
++            rv = RunPrint(args, out);
++          }
++          part->Remove(false);
++          return rv;
++        });
++  }
 +  if (!mFile) {
 +    return PrintEndDocumentPromise::CreateAndResolve(true, __func__);
 +  }
@@ -13047,11 +13313,15 @@
 +    const PrintSettingsInitializer& aSettings) {
 +  auto settings = MakeRefPtr<nsPrintSettingsXevyron>();
 +  settings->InitWithInitializer(aSettings);
++  if (!aSettings.mPrinter.IsEmpty()) {
++    // It gets a PDF, too, but the dialog should not take it for a file.
++    settings->SetOutputFormat(nsIPrintSettings::kOutputFormatNative);
++  }
 +  return settings.forget();
 +}
 --- /dev/null
 +++ b/widget/xevyron/Printing.h
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,76 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -13066,7 +13336,8 @@
 +#include "nsPrintSettingsService.h"
 +#include "nsPrinterListBase.h"
 +
-+// Xevyron OS knows no printers. A page is printed into a PDF file.
++// Pages are printed into PDF files. The program /bin/print finds the printers of
++// the network and gives them such a file; they need no driver (IPP).
 +
 +class nsDeviceContextSpecXevyron final : public nsIDeviceContextSpec {
 + public:
@@ -13078,6 +13349,7 @@
 +                           const nsAString& aPrintToFileName,
 +                           uint64_t aBrowsingContextId, int32_t aStartPage,
 +                           int32_t aEndPage) override {
++    mTitle = aTitle;
 +    return NS_OK;
 +  }
 +  RefPtr<mozilla::gfx::PrintEndDocumentPromise> EndDocument() override;
@@ -13091,6 +13363,8 @@
 +  // will become, so that a name never stands for half a document.
 +  nsCOMPtr<nsIFile> mPart;
 +  nsCOMPtr<nsIFile> mFile;
++  bool mToPrinter = false;
++  nsString mTitle;
 +};
 +
 +class nsPrintSettingsServiceXevyron final : public nsPrintSettingsService {
@@ -13106,19 +13380,16 @@
 +    return NS_OK;
 +  }
 +
-+  nsTArray<PrinterInfo> Printers() const override { return {}; }
-+  RefPtr<nsIPrinter> CreatePrinter(PrinterInfo) const override {
-+    return nullptr;
-+  }
++  nsTArray<PrinterInfo> Printers() const override;
++  RefPtr<nsIPrinter> CreatePrinter(PrinterInfo aInfo) const override;
 +
 + private:
 +  ~nsPrinterListXevyron() = default;
 +
-+  mozilla::Maybe<PrinterInfo> PrinterByName(nsString) const override {
-+    return mozilla::Nothing();
-+  }
-+  mozilla::Maybe<PrinterInfo> PrinterBySystemName(nsString) const override {
-+    return mozilla::Nothing();
++  mozilla::Maybe<PrinterInfo> PrinterByName(nsString aName) const override;
++  mozilla::Maybe<PrinterInfo> PrinterBySystemName(
++      nsString aName) const override {
++    return PrinterByName(std::move(aName));
 +  }
 +  nsresult SystemDefaultPrinterName(nsAString& aName) const override {
 +    aName.Truncate();

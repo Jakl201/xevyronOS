@@ -58,6 +58,7 @@ static void t_scan(void) {
     CHECK(sscanf("12 -7 0x1F 077", "%d %d %x %i", &a, &c, &x, &n) == 4 && a == 12 && c == -7 && x == 31 && n == 63);
     CHECK(sscanf("  hello world", "%s %3c%n", w, k, &n) == 2 && !strcmp(w, "hello") && !memcmp(k, "wor", 3) && n == 11);
     CHECK(sscanf("3.5e2,2.25", "%lf,%f", &d, &f) == 2 && d == 350 && f == 2.25f);
+    { double e = 0; k[0] = k[1] = k[2] = 0; CHECK(sscanf("210x297mm", "%lfx%lf%2s", &d, &e, k) == 3 && d == 210 && e == 297 && !strcmp(k, "mm") && sscanf("-0x10 0x1.8p1", "%lf%lf", &d, &e) == 2 && d == -16 && e == 3); } /* no hexadecimal number begins in the middle */
     CHECK(sscanf("key = some value\n", "%31[^= ] = %31[^\n]", w, b) == 2 && !strcmp(w, "key") && !strcmp(b, "some value"));
     CHECK(sscanf("123456", "%3d%ld", &a, &l) == 2 && a == 123 && l == 456 && sscanf("99999", "%hd", &h) == 1 && h == (short)99999);
     CHECK(sscanf("x", "%d", &a) == 0 && sscanf("", "%d", &a) == EOF && sscanf("5 x", "%*d %c", w) == 1 && *w == 'x');
