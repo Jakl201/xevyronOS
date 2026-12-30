@@ -351,6 +351,11 @@ static void frame(struct ui *u) {
         if (u->pressed && r_has(R(x, 0, 33, BAR_H), u->mx, u->my)) status_toggle(status[i].id, x + 16);
         if (u->wheel && status[i].id == ST_VOLUME && r_has(r, u->mx, u->my)) volume_change(u->wheel * 4, false);
     }
+    if (watched) { /* nor does anybody look */
+        x -= 33;
+        g_round(&u->c, R(x + 4, 4, 25, BAR_H - 8), (BAR_H - 8) / 2, 0xFF30B050);
+        sym_draw(&u->c, "camera", (float)x + 16.5f, BAR_H / 2.f, 16, 0xFFFFFFFF);
+    }
     if (heard.recording) { /* nobody listens in secret: this is there as long as a program has the microphone */
         x -= 33;
         g_round(&u->c, R(x + 4, 4, 25, BAR_H - 8), (BAR_H - 8) / 2, 0xFFFF9F0A);
@@ -374,7 +379,9 @@ void bar_tick(void) {
     wifi_tick();
     SC(audio, AUDIO_INFO, &snd);
     SC(audio, AUDIO_INPUT, &heard);
-    int now_ = net.configured | net.up << 1 | net.wireless << 2 | air.there << 3 | (int)air.s.state << 4 | (air.s.signal > -67) << 8 | (air.s.signal > -78) << 9 | (int)heard.recording << 10;
+    watched = false;
+    for (int i = 0; i < CAMERA_COUNT; i++) { struct camerainfo ci; if (!SC(camera, CAMERA_INFO, i, &ci)) watched |= ci.running != 0; }
+    int now_ = net.configured | net.up << 1 | net.wireless << 2 | air.there << 3 | (int)air.s.state << 4 | (air.s.signal > -67) << 8 | (air.s.signal > -78) << 9 | (int)heard.recording << 10 | (int)watched << 11;
     if (!strcmp(t, clock_text) && was == now_ && old.volume == snd.volume && old.muted == snd.muted) return;
     strlcpy(clock_text, t, sizeof clock_text);
     was = now_;

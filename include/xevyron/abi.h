@@ -33,6 +33,7 @@ enum syscall_nr {
     SYS_pread,                  /* descriptor, memory, size, place in the file: like read and write, but where the descriptor stands does not count and does not change */
     SYS_pwrite,
     SYS_fault,                  /* FAULT_*, address, size */
+    SYS_camera,                 /* CAMERA_* */
     SYS_COUNT
 };
 
@@ -137,6 +138,7 @@ struct spawn_fd { i32 from, to; }; /* descriptor of the caller, and which one it
 #define DENY_OUTSIDE 64         /* whatever it was not handed: it opens nothing but the folder it was started from and what is part of the system, only to read, and
                                  * reaches no other program. For the parts of a program that handle what strangers have made. Brings DENY_FILES with it */
 #define DENY_MICROPHONE 128     /* listening; DENY_SOUND is about playing */
+#define DENY_CAMERA 256         /* taking pictures */
 struct cred { u32 uid, gid, caps, deny, ruid, pad; char home[128]; }; /* ruid: who has started a program with S_SETUID */
 
 /* SYS_limit: which, new value or LIMIT_KEEP -> the old one, 0 = no limit. Is passed on; only uid 0 can raise it again */
@@ -283,6 +285,20 @@ enum { AUDIO_INFO, AUDIO_VOLUME, AUDIO_MUTE, AUDIO_INPUT }; /* argument: struct 
 struct audioinfo { u32 present, volume, muted, playing; char device[48]; };
 /* What is read from /dev/microphone is in the same format. It listens from the first read() until everybody has closed it. */
 struct audioinput { u32 present, recording; char device[48]; };
+
+/* ---- cameras: /dev/camera0 to camera3 ----
+ * CAMERA_INFO: which one, struct camerainfo *. Not every number has to be there: a camera that is pulled out leaves a gap
+ * CAMERA_MODES: which one, struct cameramode *, how many -> how many there are. In the order in which the camera names them
+ * CAMERA_START: an open /dev/camera*, struct cameramode *, one of its list. It is switched on, until everybody has closed it. -EBUSY: somebody else uses it with
+ *   another one; -ENOSPC: too much is going on at this USB controller
+ * CAMERA_FRAME: the same file, struct cameraframe *: waits for a picture that it has not had yet, and gets the newest one. -EMSGSIZE: `length` says how much room
+ *   it needs; -ENODEV: the camera has been pulled out */
+enum { CAMERA_INFO, CAMERA_MODES, CAMERA_START, CAMERA_FRAME };
+enum { CAMERA_JPEG = 1, CAMERA_YUY2, CAMERA_NV12 };         /* JPEG can come without its Huffman tables: then those of the standard are meant */
+#define CAMERA_COUNT 4
+struct camerainfo { u32 present, running, modes, pad; char name[64], id[32]; }; /* running: some program is watching; id: the same as long as it stays in its socket */
+struct cameramode { u32 format; u16 width, height; u32 interval; }; /* interval: between two pictures, in 100 ns */
+struct cameraframe { u64 to; u32 room, length; u64 when; u32 number, pad; }; /* when: like uptime, in ns; number: counts all pictures, also those that were missed */
 
 /* ---- whole disks ----
  * DISK_FIND: struct diskinfo *, how many -> their number. A live system starts its drivers for disks only now, which can take a while.

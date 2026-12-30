@@ -157,6 +157,7 @@ A program with `S_SETUID` does not become its owner when anything is denied to t
 - `usb.c` finds out what was plugged in, also behind hubs, and cleans up when something is pulled out. One thread per controller does this and may wait. A device that does not answer correctly is tried several times and then switched off, so that it cannot disturb its neighbours.
 - `usb_hid.c` reads the description that keyboards and mice give of their reports. That is why wheels, additional buttons and keyboards with unusual reports work. Reports arrive in the interrupt handler.
 - `usb_disk.c` talks to sticks, drives and card readers with the commands of SCSI disks. Whoever reads or writes does so in his own thread; only the thread of the controller puts things right after an error. A device can be pulled out at any moment. Everybody who waits for it then gets an error, and the last one frees the memory.
+- `usb_cam.c` takes the pictures of cameras. The controller is given 16 milliseconds of empty blocks in advance and fills one in each interval, whether the processor has time or not. The interrupt handler puts the packets together to pictures, about once in a millisecond. A picture of which the controller has reported a piece as lost is thrown away, and so is one without its end, or one in which another picture begins. The camera is on as long as some program looks, and the menu bar shows it.
 
 ### Sticks and drives
 

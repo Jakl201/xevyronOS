@@ -8168,7 +8168,7 @@
  #ifdef MOZ_WIDGET_COCOA
  class AutoCFTypeObject {
   public:
-@@ -628,8 +634,37 @@
+@@ -628,8 +634,38 @@
        ENVIRONMENT_STRING(aValue);
  }
  
@@ -8177,7 +8177,8 @@
 +// everything else from its first instruction on. What it has to read or show it
 +// is handed by the parent process.
 +static int Denied(GeckoProcessType aType, bool aIsFileContent) {
-+  const int kAlways = XEV_DENY_SPAWN | XEV_DENY_SYSTEM;
++  // The pictures of cameras also come from the parent process.
++  const int kAlways = XEV_DENY_SPAWN | XEV_DENY_SYSTEM | XEV_DENY_CAMERA;
 +  switch (aType) {
 +    case GeckoProcessType_Content:
 +      // It plays and records sounds itself, and compiles scripts. Whether a
@@ -10464,7 +10465,7 @@
      DEFINES["USE_OZONE"] = "1"
 --- /dev/null
 +++ b/third_party/libwebrtc/modules/video_capture/xevyron/video_capture_xevyron.cc
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,284 @@
 +/*
 + *  Copyright (c) 2026 The Xevyron OS project. All Rights Reserved.
 + *
@@ -10475,45 +10476,276 @@
 + *  be found in the AUTHORS file in the root of the source tree.
 + */
 +
-+// Xevyron OS has no driver for cameras yet: the list of them is empty.
++// Cameras of Xevyron OS, see <sys/camera.h>.
 +
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/camera.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <atomic>
++#include <string>
++#include <vector>
++
++#include "api/make_ref_counted.h"
 +#include "modules/video_capture/device_info_impl.h"
 +#include "modules/video_capture/video_capture_impl.h"
 +#include "modules/video_capture/video_capture_options.h"
++#include "rtc_base/logging.h"
++#include "rtc_base/platform_thread.h"
 +
 +namespace webrtc {
 +namespace videocapturemodule {
 +namespace {
-+class NoCameras : public DeviceInfoImpl {
++
++// -1 also when this program may not use the camera.
++int Open(int number) {
++  std::string path = "/dev/camera" + std::to_string(number);
++  return open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++}
++
++bool Usable(int number, camera_info* info) {
++  if (camera_getinfo(number, info) || !info->present) {
++    return false;
++  }
++  int fd = Open(number);
++  if (fd < 0) {
++    return false;
++  }
++  close(fd);
++  return true;
++}
++
++int NumberOf(const char* id) {
++  camera_info info;
++  for (int i = 0; i < CAMERA_MOST; i++) {
++    if (Usable(i, &info) && !strcmp(info.id, id)) {
++      return i;
++    }
++  }
++  return -1;
++}
++
++std::vector<camera_mode> ModesOf(int number) {
++  std::vector<camera_mode> modes(128);
++  int n = camera_getmodes(number, modes.data(), static_cast<int>(modes.size()));
++  modes.resize(std::min<size_t>(std::max(n, 0), modes.size()));
++  return modes;
++}
++
++VideoCaptureCapability CapabilityOf(const camera_mode& mode) {
++  VideoCaptureCapability c;
++  c.width = mode.width;
++  c.height = mode.height;
++  c.maxFPS = static_cast<int32_t>((10000000 + mode.interval / 2) /
++                                  std::max(mode.interval, 1u));
++  c.videoType = mode.format == CAMERA_FORMAT_JPEG   ? VideoType::kMJPEG
++                : mode.format == CAMERA_FORMAT_YUY2 ? VideoType::kYUY2
++                                                    : VideoType::kNV12;
++  c.interlaced = false;
++  return c;
++}
++
++class Cameras : public DeviceInfoImpl {
 + public:
-+  uint32_t NumberOfDevices() override { return 0; }
-+  int32_t GetDeviceName(uint32_t, char*, uint32_t, char*, uint32_t, char*,
-+                        uint32_t, pid_t*, bool*) override {
++  // Nobody tells when a camera is plugged in or pulled out: look every second.
++  Cameras()
++      : watcher_(PlatformThread::SpawnJoinable(
++            [this] {
++              std::string before = List();
++              for (int i = 1; !quit_; i++) {
++                usleep(100000);
++                if (i % 10) {
++                  continue;
++                }
++                std::string now = List();
++                if (now != before) {
++                  before = now;
++                  DeviceChange();
++                }
++              }
++            },
++            "CameraList")) {}
++  ~Cameras() override {
++    quit_ = true;
++    watcher_.Finalize();
++  }
++
++  uint32_t NumberOfDevices() override {
++    camera_info info;
++    uint32_t n = 0;
++    for (int i = 0; i < CAMERA_MOST; i++) {
++      n += Usable(i, &info);
++    }
++    return n;
++  }
++  int32_t GetDeviceName(uint32_t aNumber, char* aName, uint32_t aNameLength,
++                        char* aId, uint32_t aIdLength, char*, uint32_t, pid_t*,
++                        bool*) override {
++    camera_info info;
++    for (int i = 0; i < CAMERA_MOST; i++) {
++      if (!Usable(i, &info) || aNumber--) {
++        continue;
++      }
++      if (strlen(info.name) >= aNameLength || strlen(info.id) >= aIdLength) {
++        return -1;
++      }
++      memset(aName, 0, aNameLength);
++      memset(aId, 0, aIdLength);
++      strcpy(aName, info.name);
++      strcpy(aId, info.id);
++      return 0;
++    }
 +    return -1;
 +  }
 +  int32_t DisplayCaptureSettingsDialogBox(const char*, const char*, void*,
 +                                          uint32_t, uint32_t) override {
 +    return -1;
 +  }
-+  int32_t CreateCapabilityMap(const char*) override { return -1; }
++  int32_t CreateCapabilityMap(const char* aId) override
++      RTC_EXCLUSIVE_LOCKS_REQUIRED(_apiLock) {
++    int number = NumberOf(aId);
++    if (number < 0) {
++      return -1;
++    }
++    _captureCapabilities.clear();
++    for (const camera_mode& mode : ModesOf(number)) {
++      _captureCapabilities.push_back(CapabilityOf(mode));
++    }
++    size_t length = strlen(aId);
++    _lastUsedDeviceNameLength = static_cast<uint32_t>(length);
++    _lastUsedDeviceName =
++        static_cast<char*>(realloc(_lastUsedDeviceName, length + 1));
++    memcpy(_lastUsedDeviceName, aId, length + 1);
++    return static_cast<int32_t>(_captureCapabilities.size());
++  }
 +  int32_t Init() override { return 0; }
++
++ private:
++  static std::string List() {
++    std::string all;
++    camera_info info;
++    for (int i = 0; i < CAMERA_MOST; i++) {
++      if (!camera_getinfo(i, &info) && info.present) {
++        all += info.id;
++      }
++      all += '\n';
++    }
++    return all;
++  }
++  std::atomic<bool> quit_{false};
++  PlatformThread watcher_;
++};
++
++class Camera : public VideoCaptureImpl {
++ public:
++  Camera(Clock* clock, const char* aId) : VideoCaptureImpl(clock) {
++    RTC_DCHECK_RUN_ON(&api_checker_);
++    _deviceUniqueId = new char[strlen(aId) + 1];
++    strcpy(_deviceUniqueId, aId);
++  }
++
++  int32_t StartCapture(const VideoCaptureCapability& aWanted) override {
++    RTC_DCHECK_RUN_ON(&api_checker_);
++    if (!thread_.empty()) {
++      if (aWanted == _requestedCapability) {
++        return 0;
++      }
++      StopCapture();
++    }
++    int number = NumberOf(_deviceUniqueId);
++    int fd = number < 0 ? -1 : Open(number);
++    if (fd < 0) {
++      return -1;
++    }
++    for (const camera_mode& mode : ModesOf(number)) {
++      VideoCaptureCapability have = CapabilityOf(mode);
++      if (have.width != aWanted.width || have.height != aWanted.height ||
++          have.maxFPS != aWanted.maxFPS ||
++          have.videoType != aWanted.videoType) {
++        continue;
++      }
++      if (camera_start(fd, &mode)) {
++        RTC_LOG(LS_ERROR) << "The camera does not start: " << strerror(errno);
++        break;
++      }
++      _requestedCapability = have;
++      quit_ = false;
++      thread_ = PlatformThread::SpawnJoinable(
++          [this, fd, have] { Run(fd, have); }, "CameraPictures",
++          ThreadAttributes().SetPriority(ThreadPriority::kHigh));
++      return 0;
++    }
++    close(fd);
++    return -1;
++  }
++  int32_t StopCapture() override {
++    RTC_DCHECK_RUN_ON(&api_checker_);
++    if (!thread_.empty()) {
++      quit_ = true;
++      thread_.Finalize();
++    }
++    return 0;
++  }
++  bool CaptureStarted() override {
++    RTC_DCHECK_RUN_ON(&api_checker_);
++    return !thread_.empty();
++  }
++  int32_t CaptureSettings(VideoCaptureCapability& aSettings) override {
++    RTC_DCHECK_RUN_ON(&api_checker_);
++    aSettings = _requestedCapability;
++    return 0;
++  }
++
++ protected:
++  ~Camera() override { StopCapture(); }
++
++ private:
++  void Run(int fd, const VideoCaptureCapability& aMode) {
++    std::vector<uint8_t> data(
++        static_cast<size_t>(aMode.width) * aMode.height * 2);
++    while (!quit_) {
++      pollfd p = {fd, POLLIN, 0};
++      if (poll(&p, 1, 100) <= 0) {
++        continue;
++      }
++      struct camera_picture picture = {};
++      picture.data = data.data();
++      picture.room = static_cast<unsigned>(data.size());
++      if (!camera_picture(fd, &picture)) {
++        // One that has been damaged on its way is left out there.
++        IncomingFrame(data.data(), picture.length, aMode);
++      } else if (errno == EMSGSIZE) {
++        data.resize(picture.length + picture.length / 4);
++      } else if (errno != EAGAIN && errno != EINTR) {
++        break;  // It has been pulled out. The list of cameras tells the rest.
++      }
++    }
++    close(fd);
++  }
++  std::atomic<bool> quit_{false};
++  PlatformThread thread_ RTC_GUARDED_BY(api_checker_);
 +};
 +}  // namespace
 +
 +VideoCaptureModule::DeviceInfo* VideoCaptureImpl::CreateDeviceInfo() {
-+  return new NoCameras();
++  return new Cameras();
 +}
 +VideoCaptureModule::DeviceInfo* VideoCaptureImpl::CreateDeviceInfo(
 +    VideoCaptureOptions*) {
-+  return new NoCameras();
++  return new Cameras();
 +}
-+scoped_refptr<VideoCaptureModule> VideoCaptureImpl::Create(Clock*,
-+                                                           const char*) {
-+  return nullptr;
++scoped_refptr<VideoCaptureModule> VideoCaptureImpl::Create(Clock* clock,
++                                                           const char* aId) {
++  return aId ? make_ref_counted<Camera>(clock, aId) : nullptr;
 +}
 +scoped_refptr<VideoCaptureModule> VideoCaptureImpl::Create(
-+    Clock*, VideoCaptureOptions*, const char*) {
-+  return nullptr;
++    Clock* clock, VideoCaptureOptions*, const char* aId) {
++  return Create(clock, aId);
 +}
 +
 +}  // namespace videocapturemodule
@@ -12900,7 +13132,7 @@
 +#endif  // widget_xevyron_Keys_h
 --- /dev/null
 +++ b/widget/xevyron/Printing.cpp
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,423 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -13132,8 +13364,13 @@
 +  if (!mAnswer.mAsked) {
 +    mAnswer.mAsked = true;
 +    nsAutoCString out;
-+    if (NS_SUCCEEDED(RunPrint(
-+            {"-t"_ns, "-p"_ns, NS_ConvertUTF16toUTF8(mName)}, out))) {
++    nsresult rv = NS_ERROR_FAILURE;
++    // The question or its answer can get lost in the network.
++    for (int i = 0; i < 3 && NS_FAILED(rv); i++) {
++      out.Truncate();
++      rv = RunPrint({"-t"_ns, "-p"_ns, NS_ConvertUTF16toUTF8(mName)}, out);
++    }
++    if (NS_SUCCEEDED(rv)) {
 +      out.Trim("\n");
 +      int part = 0;
 +      for (const auto& piece : out.Split('\t')) {

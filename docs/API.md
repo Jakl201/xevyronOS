@@ -225,7 +225,7 @@ Threads and programs run on all cores of the processor at the same time. What tw
 
 A program inherits only the descriptors it is given: three, more with `posix_spawn` and `posix_spawn_file_actions_adddup2`, and with `posix_spawn` those that were marked for it with `fcntl(fd, F_SETFD, 0)`. There is no `fork`. An application needs the permission `programs` for this.
 
-A program can take rights away from what it starts, for example from a part that reads files from strangers: `posix_spawnattr_setdeny_np(&attributes, XEV_DENY_NET | XEV_DENY_OUTSIDE)` from `<spawn.h>`. `XEV_DENY_NET`, `FILES`, `SOUND`, `MICROPHONE`, `SPAWN`, `SYSTEM` and `CODE` are the permissions of applications. `XEV_DENY_OUTSIDE` leaves only what the program is handed as open descriptors, and reading its own folder and the parts of the system: no other file, no message to another program and no list of them. Nothing that has been taken away comes back, also not for programs that it starts. `ps -d` shows it.
+A program can take rights away from what it starts, for example from a part that reads files from strangers: `posix_spawnattr_setdeny_np(&attributes, XEV_DENY_NET | XEV_DENY_OUTSIDE)` from `<spawn.h>`. `XEV_DENY_NET`, `FILES`, `SOUND`, `MICROPHONE`, `CAMERA`, `SPAWN`, `SYSTEM` and `CODE` are the permissions of applications. `XEV_DENY_OUTSIDE` leaves only what the program is handed as open descriptors, and reading its own folder and the parts of the system: no other file, no message to another program and no list of them. Nothing that has been taken away comes back, also not for programs that it starts. `ps -d` shows it.
 
 Programs find each other through ports: `port_open` with a name, `port_find`, `port_send`, `port_recv`. A message has a fixed size. `notify(title, text)` shows a notification.
 
@@ -238,6 +238,8 @@ A program runs as the user who started it. `cred_get` says who that is. Somethin
 ## Sound and network
 
 `wav_open`, `wav_read` and `/dev/audio` play sound: 48,000 frames per second, 16 bit, two channels. `sound_wav` plays a file. What was written is heard later; `SC(fdctl, fd, FD_QUEUED, 0)` says how many bytes are still waiting. Whoever shows pictures to a sound subtracts them from what was written and knows what is heard now. `ports/cinema/media.c` does it this way. From `/dev/microphone` comes what the microphone hears, in the same format, for programs with the permission `microphone`; `SC(audio, AUDIO_INPUT, &info)` says whether there is one. `user/bin/record.c` writes it into a WAV file.
+
+Cameras are `/dev/camera0` to `/dev/camera3`, for programs with the permission `camera`. `SC(camera, CAMERA_INFO, i, &info)` says whether there is one with this number and what it is called, `CAMERA_MODES` lists its sizes, rates and formats. `CAMERA_START` with an open file and one of these modes switches it on, `CAMERA_FRAME` waits for the next picture. Whoever is slow misses pictures and always gets the newest one. `user/bin/photo.c` is an example; programs with the POSIX headers use `<sys/camera.h>`.
 
 `http_get` loads an address, `http://` or `https://`. With `https` the server has to prove who it is; otherwise the result is one of `-ECERTISSUER`, `-ECERTNAME`, `-ECERTDATE` and `-ECERTWEAK`, and nothing was sent. After `-ECERTISSUER`, `tls_signer()` names who signed. Do not repeat such a request without encryption.
 

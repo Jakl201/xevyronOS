@@ -3,7 +3,7 @@
 
 int main(int argc, char **argv) {
     static struct procinfo p[128];
-    static const char *const st[] = {"run", "ready", "sleep", "zombie"}, *const denied[] = {"network", "files", "sound", "programs", "system", "code", "outside", "microphone"};
+    static const char *const st[] = {"run", "ready", "sleep", "zombie"}, *const denied[] = {"network", "files", "sound", "programs", "system", "code", "outside", "microphone", "camera"};
     bool more = argc > 1 && !strcmp(argv[1], "-d");
     if (argc > 1 + more) die("usage: ps [-d]");
     int n = (int)SC(proclist, p, 128);

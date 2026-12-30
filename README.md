@@ -49,6 +49,7 @@ The live system starts from a USB stick and works with a copy of itself in memor
 | Keyboard and mouse | USB at a controller of the xHCI type, in PCs since about 2012, directly or through a hub; or PS/2 |
 | USB sticks and drives | USB 2 and USB 3, with FAT12, FAT16, FAT32 or exFAT, as almost all sticks and memory cards come |
 | Sound | Intel HD Audio with an analogue output, and a microphone at its input or built in |
+| Camera | One at USB that follows the standard UVC, as nearly all do. **Tested only with played cameras and a model so far, never with a real one.** |
 | Network | A cable, and one of these Intel adapters: I219 (on many mainboards with an Intel chipset since 2015; its driver was tested only with a model of the chip so far), I210, 82574L. With any other, for example from Realtek, the computer stays offline unless it has Wi-Fi. |
 | Wi-Fi | Intel AX200. **Its driver was tested only with a model of the chip so far, never with a real one.** Networks with WPA2 and a password, or without one, at up to 54 Mbit/s |
 
@@ -128,11 +129,11 @@ At the first start Xevyron OS asks for a name and makes an account that is an ad
 
 ### Applications of others
 
-An application is a folder, and to pass it on a single `.xvapp` file. A double-click on it shows what it may do and installs it. It may ask to use the network, read all files, play sounds, listen to the microphone, start programs, control the system. The kernel refuses everything it has not asked for, and permissions can be taken away later in System Settings. There is no signature yet that proves who made it.
+An application is a folder, and to pass it on a single `.xvapp` file. A double-click on it shows what it may do and installs it. It may ask to use the network, read all files, play sounds, listen to the microphone, see with the camera, start programs, control the system. The kernel refuses everything it has not asked for, and permissions can be taken away later in System Settings. There is no signature yet that proves who made it.
 
 Ready programs to download are in the release [Programs for Xevyron OS](https://github.com/Jakl201/xevyronOS/releases/tag/programs). Installed programs appear in the Finder under **Applications** and in the overview that opens with the Super key.
 
-VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; under the name Vulpes it is an application like others, shows the web and plays sound and films, and its processes for pages reach neither files nor other programs. It draws in three dimensions (WebGL) without a graphics card, so slowly, prints into PDF files and on printers of the network (never tried with a real one), can be used for calls but has no camera, plays no protected films, and nobody else has examined it, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
+VLC and GIMP do not run on Xevyron OS: C++, films and encryption are ready for them, GTK or Qt and about a hundred libraries are not. Firefox can be built from Mozilla's source on another computer; under the name Vulpes it is an application like others, shows the web and plays sound and films, and its processes for pages reach neither files nor other programs. It draws in three dimensions (WebGL) without a graphics card, so slowly, prints into PDF files and on printers of the network (never tried with a real one), can be used for calls with sound and pictures, plays no protected films, and nobody else has examined it, so it is not a browser for every day yet and not part of the system. [docs/PORTING.md](docs/PORTING.md) shows what is missing and a sensible order.
 
 ### Terminal
 
@@ -175,9 +176,9 @@ Start with [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Below the desktop
 
-- **Kernel:** preemptive multitasking for programs and threads on all processor cores (up to 64), a separate protected address space per process, memory allocated on first use, files in memory, sockets between programs, 82 system calls, users, file permissions, limits, and a debugging interface.
+- **Kernel:** preemptive multitasking for programs and threads on all processor cores (up to 64), a separate protected address space per process, memory allocated on first use, files in memory, sockets between programs, 83 system calls, users, file permissions, limits, and a debugging interface.
 - **Storage:** NovaFS, a journaling file system that stays consistent after a power cut; SATA and NVMe drives, also behind Intel's VMD; GPT partitions; a live system in memory and an installer.
-- **USB:** xHCI controllers, hubs, keyboards, mice, sticks, drives and card readers, which can be plugged in and out at any time; FAT12, FAT16, FAT32 and exFAT for reading and writing.
+- **USB:** xHCI controllers, hubs, keyboards, mice, cameras, sticks, drives and card readers, which can be plugged in and out at any time; FAT12, FAT16, FAT32 and exFAT for reading and writing.
 - **Network:** drivers for Intel's gigabit adapters including the I219; Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, HTTP client and server.
 - **Wi-Fi:** Intel AX200 with the unchanged program that Intel provides for the chip, WPA2 with a password. Networks are remembered.
 - **Sound:** Intel HD Audio, several programs at the same time, and the microphone.

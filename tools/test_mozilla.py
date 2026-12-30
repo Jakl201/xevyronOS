@@ -297,10 +297,27 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         ask = lambda: v.click(X + 120, Y + 415); ask(); t.ok('the user is asked', wait(lambda: blue() > 600, 10), blue()); time.sleep(1); t.eq('and nothing happens before the answer', (said(), listens()), (['ready', 'asks'], False))
         v.click(X + 565, Y + 196); t.ok('refused', wait(lambda: said()[-1] == 'refused NotAllowedError', 10), said()); t.ok('and nobody listens', not listens()); v.key('ctrl-r'); wait(lambda: said().count('ready') == 2, 10); time.sleep(1); ask(); t.ok('when the page is loaded again it may ask again', wait(lambda: blue() > 600, 10), blue()); time.sleep(1)
         v.click(X + 640, Y + 196); t.ok('allowed', wait(lambda: said()[-1].startswith('allowed '), 10), said()); t.ok('the menu bar shows it', wait(listens, 5), v.texts(part='bar')); ask(); t.ok('and that it is off again', wait(lambda: 'stopped' in said() and not listens(), 10), (said(), v.texts(part='bar'))); t.eq('no crash', crashes(v), []); v.close(); discard(img)
+    @group(160)
+    def firefox_camera(t):
+        """A page that wants to see: the user is asked, the pictures of the camera arrive in the page, in two sizes; pulled out and plugged in again. tools/firefox-camera.html"""
+        import camera; eye = camera.Camera(); img = with_firefox('firefox_camera', {'page.html': beside('firefox-camera.html'), 'p/user.js': PREFS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, alone=True, extra=['-device', 'qemu-xhci,id=xhci', *eye.args()]); looks = lambda: ':camera' in v.texts(part='bar')
+        v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p file:///home/page.html > /tmp/ff.log 2>&1 &'); said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); wait(lambda: 'ready' in said(), 60); time.sleep(3); t.eq('the page learns that there is a camera', said(), ['cameras 1', 'ready'])
+        w = v.still('Camera'); X, Y = w['x'], w['y']; press = lambda x: v.click(X + x, Y + 415)
+        def button(): # "Allow", at the right edge of the question. The camera's picture is shown above it, and pushes it down when it comes
+            im = picture(t.shot(v, 'firefox-camera-asks')); at = [(x, y) for y in range(Y + 85, Y + 700, 2) for x in range(X + 600, X + 700, 2) if (lambda r, g, b: b > 180 and g > 160 and r < 60)(*im.getpixel((x, y)))]; return (sum(x for x, _ in at) // len(at), sum(y for _, y in at) // len(at)) if 150 < len(at) < 900 else None
+        def asked():
+            last = [None, None, None]
+            def still(): time.sleep(.4); last.append(button()); return last[-1] is not None and last[-1] == last[-2] == last[-3]
+            wait(still, 12); return last[-1]
+        press(80); at = asked(); t.ok('the user is asked', at, said()); t.ok('and the page gets nothing before the answer', said()[-1] == 'asks', said()); v.click(*(at or (X + 640, Y + 468)))
+        t.ok('allowed: the name of the camera', wait(lambda: 'allowed Test Camera HD' in said(), 10), said()); t.ok('the menu bar shows it', wait(looks, 5), v.texts(part='bar')); t.ok('its pictures are in the page: moving, in the right colors, at most one that QEMU has damaged', wait(lambda: any(re.fullmatch(r'picture 640x480 numbers (1\d|2\d) damaged [01] rate (1[0-9]|2\d|3[0-3])', x) for x in said()), 15), said()); t.shot(v, 'firefox-camera')
+        press(80); t.ok('switched off', wait(lambda: 'stopped' in said() and not looks() and not eye.on, 10), (said(), v.texts(part='bar'), eye.on)); press(220); at = asked(); at and v.click(*at); t.ok('a larger picture', wait(lambda: any(re.fullmatch(r'picture 1280x720 numbers (1\d|2\d) damaged [01] rate ([5-9]|1\d|2\d|3[0-3])', x) for x in said()), 20), said())
+        eye.pull(); t.ok('pulled out: the page is told that it has ended', wait(lambda: 'ended' in said() and 'cameras 0' in said(), 10), said()); t.ok('the sign is gone', wait(lambda: not looks(), 5)); eye.plug(); t.ok('plugged in again', wait(lambda: said()[-1] == 'cameras 1', 10), said())
+        press(80); at = asked(); at and v.click(*at); t.ok('and it works', wait(lambda: sum(x.startswith('picture 640x480') for x in said()) == 2, 20), said()); t.eq('no crash', crashes(v), []); t.eq('the camera had nothing to complain about', (eye.errors, eye.control.wrong), ([], [])); v.close(); eye.close(); discard(img)
     @group(300)
     def firefox_call_two(t):
-        """A call between two computers of a network, with sound and pictures in both directions. They find each other through a server, and by names (mDNS) instead of addresses: tools/firefox-call.html"""
-        import town; from urllib.parse import unquote; box = {'one': [], 'two': []}
+        """A call between two computers of a network, with sound and pictures in both directions; one of them has a camera at USB. They find each other through a server, and by names (mDNS) instead of addresses: tools/firefox-call.html"""
+        import town, camera; from urllib.parse import unquote; eye = camera.Camera(); box = {'one': [], 'two': []}
         def answer(path, host, how):
             what, _, q = path.partition('?')
             if what == '/put': to, _, x = q.partition('&'); box[to].append(unquote(x)); return 200, [], b''
@@ -308,15 +325,16 @@ if os.path.exists(FIREFOX + '/omni.ja'):
             return 200, ['Content-Type: text/html'], beside('firefox-call.html')
         net = town.Hub({'calls.example': {80: town.pages(answer)}}, 2); vs = []
         for i, me in enumerate(('one', 'two')):
-            img = with_firefox('firefox_call_' + me, {'p/user.js': CALLS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, wire=net.port, net='e1000e,mac=52:54:00:12:34:%02x' % (0x56 + i)); vs.append((v, img, me))
+            img = with_firefox('firefox_call_' + me, {'p/user.js': CALLS}); v = t.desktop(image=img, snapshot=False, mem=4096, smp=4, wire=net.port, extra=[] if i else ['-device', 'qemu-xhci,id=xhci', *eye.args()], net='e1000e,mac=52:54:00:12:34:%02x' % (0x56 + i)); vs.append((v, img, me))
         for v, _, _ in vs: t.ok('the network is there', wait(lambda: '192.168.178.2' in v.sh('ifconfig'), 15), v.sh('ifconfig'))
-        for v, _, me in vs[::-1]: v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p http://calls.example/#%s > /tmp/ff.log 2>&1 &' % me)
+        for v, _, me in vs[::-1]: v.sh('chmod 755 /home/firefox/firefox; /home/firefox/firefox --profile /home/p http://calls.example/#%s > /tmp/ff.log 2>&1 &' % (me + '-camera' * (me == 'one')))
         for v, _, me in vs: v.window('In a call', timeout=90); t.shot(v, 'firefox-call-' + me)
         for v, img, me in vs:
             said = lambda: re.findall(r'(?m)^SAID (.*?)\r?$', v.sh('grep SAID /tmp/ff.log')); wait(lambda: 'end' in said(), 40); s = said()
             for what, want in (('a connection', 'state connected'), ('pictures', r'picture (640x480|480x360|320x240) frames (1[2-9]|[23]\d)'), ('sound', r'sound (4[5-9]|5[01]) true lost \d'), ('a text', 'message goodbye' if me == 'two' else 'message hello from two'), ('the end', 'end')): t.ok('%s: %s' % (me, what), any(re.fullmatch(want, x) for x in s), s)
             t.eq(me + ': no error', [x for x in s if x.startswith('error')], []); t.eq(me + ': no crash', crashes(v), [])
-        t.ok('only names were told, no addresses', box['one'] and box['two'] and all('.local ' in x for l in box.values() for x in l if '"candidate"' in x and ' typ host' in x), box)
+        c = [[int(x) for x in p.split(',')] for p in next((x for x in said() if x.startswith('colors ')), 'colors').split()[1:]]; t.ok('two sees what the camera of one sees', len(c) == 8 and all(abs(a - b) < 60 for p, q in zip(c, camera.COLORS) for a, b in zip(p, q)), c); t.eq('the camera had nothing to complain about', (eye.errors, eye.control.wrong), ([], [])); t.ok('and is off after the call', wait(lambda: not eye.on, 5)); eye.close()
+        hosts = {to: [x for x in l if '"candidate"' in x and ' typ host' in x] for to, l in box.items()}; t.ok('two told only names, no addresses', hosts['one'] and all('.local ' in x for x in hosts['one']), hosts['one']); t.ok('one may tell its address, because its page was allowed to use the camera', hosts['two'] and any(' 192.168.178.' in x for x in hosts['two']), hosts['two'])
         t.ok('and asked for in the network', any(g[1] == '224.0.0.251' for g in net.__dict__.get('groups', [])), len(net.__dict__.get('groups', [])))
         for v, img, _ in vs: v.close(); discard(img)
     @group(200)
@@ -427,7 +445,7 @@ if os.path.exists(FIREFOX + '/omni.ja'):
         sh('open /home'); v.window('Home'); time.sleep(.6); v.press(NAME + '.xvapp', n=2); v.window(ask, timeout=20); t.ok('the package says what it is and what it may do', v.sees(NAME) and v.sees('It does not come from Mozilla.') and v.sees('Read and change all your files') and v.unseen('Change the volume*', timeout=0), v.texts()); t.shot(v, 'firefox-package')
         v.press('Install'); t.ok('it is installed', v.sees('It is installed for you*', timeout=40), v.texts()); sh('rm /home/%s.xvapp' % NAME); v.press('Open'); v.gone(ask); t.ok('it opens', wait(lambda: any(NAME in x for x in titles()), 40), titles()); v.window(NAME); t.ok('its name is in the menu bar and the Dock', v.sees(NAME, part='bar') and v.sees(NAME + '*', part='dock'), v.texts(part='bar'))
         t.ok('its profile is in the folder of the application', '.xevyron' in sh('ls -a ' + data) and not re.search(r'\.(xevyron|mozilla|cache)\b', sh('ls -a /home')), sh('ls -a %s /home' % data)); first, rest = denied(v)
-        t.eq('it is denied what it has not asked for', first, 'system'); t.ok('and the processes for pages everything but sound and compiling', 'network, files, programs, system, outside' in rest, rest); t.ok('none of the others has more than the first', rest and all('system' in x and 'programs' in x for x in rest), rest); time.sleep(3); t.shot(v, 'firefox-first')
+        t.eq('it is denied what it has not asked for', first, 'system'); t.ok('and the processes for pages everything but playing and recording sound and compiling', 'network, files, programs, system, outside, camera' in rest, rest); t.ok('none of the others has more than the first', rest and all('system' in x and 'programs' in x for x in rest), rest); time.sleep(3); t.shot(v, 'firefox-first')
         v.key('alt-f4'); quiet = lambda: denied(v) == (None, set());
         if not wait(quiet, 4): v.key('ret')
         t.ok('closing the window ends all of it', wait(quiet, 15), sh('ps -d'))
@@ -437,9 +455,9 @@ if os.path.exists(FIREFOX + '/omni.ja'):
             """Everything that the page tries in itself"""
             if not t.ok(what + ': the page comes to its end', wait(lambda: 'CHECK end' in sh('grep CHECK /tmp/v.log'), 60), sh('tail -n 20 /tmp/v.log')): return
             said = dict((m[1], (m[0], m[2])) for m in re.findall(r'CHECK (\w+) (\w+): ([^\r\n]*)', sh('grep CHECK /tmp/v.log'))); bad = {n: said.get(n, 'it said nothing') for n in CHECKS if said.get(n, ('',))[0] != 'ok'}; t.eq(what, bad, {})
-        visit('http://localhost:8000/page.html'); checked('a page from a server, all checks'); t.ok('its process reaches nothing', 'network, files, programs, system, outside' in denied(v)[1], denied(v))
+        visit('http://localhost:8000/page.html'); checked('a page from a server, all checks'); t.ok('its process reaches nothing', 'network, files, programs, system, outside, camera' in denied(v)[1], denied(v))
         n = len(v.windows()); visit('http://localhost:8000/two.html'); t.ok('a second start opens its page in the browser that is running', wait(lambda: any('Second' in x for x in titles()), 15), titles()); t.eq('in the same window', len(v.windows()), n); t.eq('and ends', sh('ps -d').count('without system\n'), 1)
-        visit('/home/note.html'); t.ok('a file of the user', wait(lambda: any('Note' in x for x in titles()), 15), titles()); t.ok('is read by a process of its own', 'network, programs, system' in denied(v)[1], denied(v)); t.shot(v, 'firefox-installed')
+        visit('/home/note.html'); t.ok('a file of the user', wait(lambda: any('Note' in x for x in titles()), 15), titles()); t.ok('is read by a process of its own', 'network, programs, system, camera' in denied(v)[1], denied(v)); t.shot(v, 'firefox-installed')
         sh('open /home/sheet.pdf'); t.ok('a PDF file opens in it', wait(lambda: any('sheet.pdf' in x for x in titles()), 15), titles()); w = v.window(NAME); red = lambda: sum(p == (255, 0, 0) for p in picture(v.shot(os.path.join(TMP, 'firefox-pdf-%d.png' % v.p.pid))).crop((w['x'], w['y'] + 120, w['x'] + w['w'], w['y'] + w['h'])).resize((320, 160), 0).getdata()); t.ok('and shows its page', wait(lambda: red() > 200, 10), red())
         v.click(w['x'] + w['w'] - 24, w['y'] + 63); time.sleep(1.2); v.key('up'); v.key('up'); time.sleep(.3); v.key('ret'); time.sleep(1); v.click(w['x'] + w['w'] - 265, w['y'] + 344); about = v.window('About ' + NAME); time.sleep(1); im = picture(t.shot(v, 'firefox-about')); low = im.crop((about['x'] + 40, about['y'] + about['h'] - 34, about['x'] + about['w'] - 40, about['y'] + about['h'] - 4)); t.ok('it says about itself what it is, down to the last line, that it does not come from Mozilla', 300 < sum(min(p) > 150 for p in low.getdata()) < 6000 and about['w'] < 900, (about, sum(min(p) > 150 for p in low.getdata()))); v.key('alt-f4'); v.gone('About ' + NAME)
         t.eq('without a crash', crashes(v), [])

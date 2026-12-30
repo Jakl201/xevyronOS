@@ -35,6 +35,7 @@
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <sys/soundcard.h>
+#include <sys/camera.h>
 #include <sys/mman.h>
 #include <sys/un.h>
 #include <sys/statvfs.h>
@@ -482,7 +483,7 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *f, int fd) {
 }
 int posix_spawnattr_init(posix_spawnattr_t *a) { *a = 0; return 0; }
 int posix_spawnattr_destroy(posix_spawnattr_t *a) { return 0; }
-int posix_spawnattr_setdeny_np(posix_spawnattr_t *a, int deny) { if (deny & ~(DENY_NET | DENY_FILES | DENY_SOUND | DENY_SPAWN | DENY_SYSTEM | DENY_CODE | DENY_OUTSIDE | DENY_MICROPHONE)) return EINVAL; *a = deny; return 0; }
+int posix_spawnattr_setdeny_np(posix_spawnattr_t *a, int deny) { if (deny & ~(DENY_NET | DENY_FILES | DENY_SOUND | DENY_SPAWN | DENY_SYSTEM | DENY_CODE | DENY_OUTSIDE | DENY_MICROPHONE | DENY_CAMERA)) return EINVAL; *a = deny; return 0; }
 int posix_spawnattr_getdeny_np(const posix_spawnattr_t *a, int *deny) { *deny = *a; return 0; }
 int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *f, const posix_spawnattr_t *a, char *const argv[], char *const env[]) {
     struct spawn_opts o = {.fds = {0, 1, 2}, .envp = env, .flags = SPAWN_KEEP, .deny = a ? (u32)*a : 0};
@@ -578,6 +579,11 @@ int tcsetattr(int fd, int when, const struct termios *t) {
     if (r >= 0) SC(fdctl, fd, FD_SETFLAGS, t->c_lflag & ICANON || t->c_cc[VMIN] ? f & ~O_NONBLOCK : f | O_NONBLOCK);
     return (int)ret(r);
 }
+_Static_assert(sizeof(struct camera_info) == sizeof(struct camerainfo) && sizeof(struct camera_mode) == sizeof(struct cameramode) && sizeof(struct camera_picture) == sizeof(struct cameraframe), "the kernel gets them as they are");
+int camera_getinfo(int number, struct camera_info *info) { return CALL(camera, CAMERA_INFO, number, info); }
+int camera_getmodes(int number, struct camera_mode *modes, int room) { return CALL(camera, CAMERA_MODES, number, modes, MAX(room, 0)); }
+int camera_start(int fd, const struct camera_mode *mode) { return CALL(camera, CAMERA_START, fd, mode); }
+int camera_picture(int fd, struct camera_picture *picture) { return CALL(camera, CAMERA_FRAME, fd, picture); }
 int ioctl(int fd, unsigned long what, ...) {
     va_list ap;
     va_start(ap, what);

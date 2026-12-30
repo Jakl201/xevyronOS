@@ -64,6 +64,32 @@ static i64 sys_rw(int fd, u64 ubuf, size_t n, bool write, u64 *at) { /* at: the 
 }
 
 static bool denied(u32 what) { return current->proc->cred.deny & what; }
+static i64 sys_camera(int op, u64 which, u64 at, u64 n) {
+    struct camerainfo i;
+    struct cameramode m;
+    struct cameraframe o;
+    if (op == CAMERA_INFO || op == CAMERA_MODES) {
+        if (denied(DENY_CAMERA) && denied(DENY_OUTSIDE)) return -EPERM;
+        int e = which < CAMERA_COUNT ? camera_info((u32)which, &i) : -EINVAL;
+        if (op == CAMERA_INFO) return e ? e : copy_to_user((void *)at, &i, sizeof i) ? -EFAULT : 0;
+        if (e || !i.present) return e ? e : -ENODEV;
+        for (u32 k = 0; k < MIN(n, (u64)i.modes); k++) {
+            if ((e = camera_mode((u32)which, k, &m))) return e;
+            if (copy_to_user((void *)(at + k * sizeof m), &m, sizeof m)) return -EFAULT;
+        }
+        return i.modes;
+    }
+    if (op != CAMERA_START && op != CAMERA_FRAME) return -EINVAL;
+    struct file *f = which < MAX_FDS ? fget((int)which) : NULL;
+    if (!f) return -EBADF;
+    if (copy_from_user(op == CAMERA_START ? (void *)&m : (void *)&o, (void *)at, op == CAMERA_START ? sizeof m : sizeof o)) return -EFAULT;
+    if (op == CAMERA_FRAME && !vm_range_ok(current->proc->vm, o.to, o.room, VMA_W)) return -EFAULT;
+    file_get(f); /* another thread may close it while we sleep */
+    int e = op == CAMERA_START ? camera_start(f, &m) : camera_frame(f, &o);
+    file_put(f);
+    if (op == CAMERA_FRAME && (!e || e == -EMSGSIZE) && copy_to_user((void *)at, &o, sizeof o)) e = -EFAULT;
+    return e;
+}
 static bool in_front(void) { return is_system() || current->proc->cred.caps & CAP_CONSOLE; } /* of the computer */
 
 static i64 sys_open(u64 upathp, u32 flags) {
@@ -72,6 +98,7 @@ static i64 sys_open(u64 upathp, u32 flags) {
     int e = upath(path, upathp);
     if (!e && denied(DENY_SOUND) && !strcmp(path, "/dev/audio")) e = -EACCES;
     if (!e && denied(DENY_MICROPHONE) && !strcmp(path, "/dev/microphone")) e = -EACCES;
+    if (!e && denied(DENY_CAMERA) && !strncmp(path, "/dev/camera", 11)) e = -EACCES;
     if (!e) e = vfs_open(path, flags & ~O_EXEC_, &f);
     return e ? e : fd_install(f);
 }
@@ -566,6 +593,7 @@ static i64 dispatch(struct regs *r) {
         audio_info(&ai);
         return copy_to_user((void *)b, &ai, sizeof ai);
     }
+    case SYS_camera: return sys_camera((int)a, b, c, d);
     case SYS_disk: return sys_disk((int)a, b, c);
     case SYS_volume: return sys_volume((int)a, b, c);
     case SYS_cred: return copy_to_user((void *)a, &current->proc->cred, sizeof current->proc->cred);

@@ -3,7 +3,7 @@
 <style>body { margin: 0; background: #fff; font: 14px sans-serif } video { width: 640px; height: 480px; background: #000; vertical-align: top }</style>
 <video id="other" autoplay playsinline></video>
 <script>
-const say = (...x) => dump('SAID ' + x.join(' ') + '\n'), wait = ms => new Promise(r => setTimeout(r, ms)), me = location.hash.slice(1), you = me == 'one' ? 'two' : 'one';
+const say = (...x) => dump('SAID ' + x.join(' ') + '\n'), wait = ms => new Promise(r => setTimeout(r, ms)), me = location.hash.slice(1, 4), camera = location.hash.endsWith('camera'), you = me == 'one' ? 'two' : 'one';
 const early = []; // the server does not keep the order: what comes before the description waits for it
 const tell = x => fetch('/put?' + you + '&' + encodeURIComponent(JSON.stringify(x)), {cache: 'no-store'});
 let queue = Promise.resolve(); const one = f => queue = queue.then(f).catch(e => say('error', e.name, e.message));
@@ -11,13 +11,14 @@ let queue = Promise.resolve(); const one = f => queue = queue.then(f).catch(e =>
   const p = new RTCPeerConnection(), v = document.getElementById('other'), all = new MediaStream(); v.srcObject = all; p.ontrack = e => all.addTrack(e.track);
   p.onicecandidate = e => { if (e.candidate) tell({candidate: e.candidate}); };
   p.onconnectionstatechange = () => say('state', p.connectionState); let channel; const opened = c => { channel = c; c.onmessage = e => { say('message', e.data); if (e.data == 'goodbye') { p.close(); say('end'); } }; if (me == 'two') c.send('hello from two'); };
-  const s = await navigator.mediaDevices.getUserMedia({audio: true, video: {width: 640, height: 480}, fake: true}); s.getTracks().forEach(t => p.addTrack(t, s));
+  const s = await navigator.mediaDevices.getUserMedia({audio: true, video: camera ? false : {width: 640, height: 480}, fake: true}); if (camera) { const t = (await navigator.mediaDevices.getUserMedia({video: {width: 640, height: 480}})).getVideoTracks()[0]; say('camera', t.label); s.addTrack(t); } s.getTracks().forEach(t => p.addTrack(t, s));
   if (me == 'one') { const c = p.createDataChannel('chat'); c.onopen = () => opened(c); } else p.ondatachannel = e => opened(e.channel);
   (async () => { for (let n = 0; p.connectionState != 'closed';) { const r = await fetch('/get?' + me + '&' + n, {cache: 'no-store'}).catch(() => null), l = r ? await r.json() : []; n += l.length;
     for (const x of l) await one(async () => { if (x.candidate) return p.remoteDescription ? p.addIceCandidate(x.candidate) : early.push(x.candidate); await p.setRemoteDescription(x.description); for (const c of early.splice(0)) await p.addIceCandidate(c); if (x.description.type == 'offer') { await p.setLocalDescription(); await tell({description: p.localDescription}); } }); await wait(l.length ? 0 : 200); } })();
   if (me == 'one') { await p.setLocalDescription(); await tell({description: p.localDescription}); }
   while (!v.videoWidth) await wait(50); const look = async () => { const o = {}; (await p.getStats()).forEach(x => { if (x.type == 'inbound-rtp') o[x.kind] = x; if (x.type == 'candidate-pair' && x.nominated) o.way = x; }); return o; }, a = await look(), since = performance.now(); await wait(5000); const b = await look(), sec = (performance.now() - since) / 1000; // a busy computer comes later
+  { const c = new OffscreenCanvas(320, 240), g = c.getContext('2d'); g.drawImage(v, 0, 0, 320, 240); say('colors', ...[20, 60, 100, 140, 180, 220, 260, 300].map(x => [...g.getImageData(x, 100, 1, 1).data].slice(0, 3).join(','))); }
   document.title = 'In a call'; say('picture', v.videoWidth + 'x' + v.videoHeight, 'frames', Math.round((b.video.framesDecoded - a.video.framesDecoded) / sec)); say('sound', Math.round((b.audio.totalSamplesReceived - a.audio.totalSamplesReceived) / sec / 1000), b.audio.totalAudioEnergy > a.audio.totalAudioEnergy, 'lost', b.audio.packetsLost + b.video.packetsLost);
-  await wait(4000); if (me == 'one') { channel.send('goodbye'); await wait(500); p.close(); say('end'); }
+  await wait(4000); if (me == 'one') { channel.send('goodbye'); await wait(500); p.close(); s.getTracks().forEach(t => t.stop()); say('end'); }
 })().catch(e => say('error', e.name, e.message));
 </script>

@@ -61,6 +61,7 @@ keymap|System|keymap [us or de]|Show or change the keyboard layout until the nex
 notify|System|notify TITLE [TEXT]|Show a notification on the desktop, for example when something long is done: "wget ADDRESS; notify Ready".
 volume|System|volume [0-100, mute or unmute]|Show or change the volume.
 play|System|play FILE.wav|Play a sound. Without a file it plays a short tone.
+photo|System|photo [-c CAMERA] [-s WIDTHxHEIGHT] [-w SECONDS] FILE.jpg|Take a photograph. photo -l lists the cameras and the sizes they have.
 record|System|record FILE.wav [SECONDS]|Record with the microphone. Without a number for five seconds.
 reboot|System|reboot|Restart the computer at once.
 shutdown|System|shutdown|Turn the computer off at once.

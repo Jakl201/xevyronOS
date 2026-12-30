@@ -3,6 +3,7 @@
 It follows the xHCI 1.2 and USB 2.0 specifications and writes down everything the driver should not have done: wrong or
 reserved bits, commands in the wrong state, too little time after a reset, memory that is not its own, and so on."""
 from machine import *
+sys.path.append(os.path.join(ROOT, 'tools')); import camera
 
 CAPLEN, RT, DB, EXT = 0x80, 0x2000, 0x3000, 0x8000
 FULL, LOW, HIGH, SUPER = 1, 2, 3, 4
@@ -138,6 +139,50 @@ class Disk(Dev):
         if s.trouble in ('tag', 'phase', 'short'): s.locked = True
         return r[:7] if s.trouble == 'short' else r
 
+class Cam(Dev):
+    """A camera; camera.py says how it describes itself. lose: every so many packets one does not arrive; odd: see there"""
+    def __init__(s, name, speed, what, bulk=False, version=0x100, odd=(), vid=0x100A, lose=0, payload=None, label='Model Camera', **more):
+        other = {FULL: camera.FULL, HIGH: camera.HIGH, SUPER: camera.SUPER}[speed]; keep = {k: more.pop(k) for k in ('tight', 'thinks') if k in more}; s.bulk = bulk; s.alts = {}; raw = camera.config(what, other, bulk, version, **more)
+        super().__init__(name, speed, (0xEF, vid, 10, 1), raw, mps0=64 if speed != SUPER else None, **keep); s.device = camera.device(other, vid, 10); s.texts = {2: label}; s.vs = next(raw[i + 2] for i in s.each(raw) if raw[i + 1] == 4 and raw[i + 6] == 2); a = None
+        for i in s.each(raw):
+            if raw[i + 1] == 4: a = raw[i + 3] if raw[i + 2] == s.vs else None
+            if raw[i + 1] == 5 and a and not bulk: m = struct.unpack_from('<H', raw, i + 4)[0]; x = s.alts[a] = Ep(s.vs, m & 0x7FF, raw[i + 6], 1); x.burst = m >> 11 & 3; x.mult = 0; x.load = x.mps * (x.burst + 1)
+            if raw[i + 1] == 0x30 and a and not bulk: x.burst, x.mult, x.load = raw[i + 2], raw[i + 3] & 3, struct.unpack_from('<H', raw, i + 4)[0]
+        loads = sorted(x.load for x in s.alts.values()); s.control = camera.Control(what, version, payload or (lambda r: 16384) if payload or bulk else (lambda r: next((l for l in loads if l * 8000 > r * 1.2), loads[-1])))
+        s.odd, s.lose, s.alt, s.stream, s.count, s.due, s.starts = odd, lose, 0, None, 0, 0, 0
+    @staticmethod
+    def each(raw):
+        i = 0
+        while i < len(raw): yield i; i += raw[i]
+    def picture(s, n):
+        kind, w, h, _ = s.control.mode(s.control.agreed); l = camera.size_of(kind, w, h) // (1 if kind != 'jpeg' else 9) + (n * 37 % 2000 if kind == 'jpeg' else 0); return b'\xFF\xD8\xFF' + bytes([n & 255]) + struct.pack('<I', l) + bytes((i * 7 + (n & 255) + i // 256) & 255 for i in range(8, l))
+    def reset(s, now): super().reset(now); s.alt = 0; s.stream = None; s.control.agreed = s.control.probe = None
+    def go(s, m): p = struct.unpack_from('<I', s.control.agreed, 22)[0]; s.stream = camera.Stream(s.picture, p, s.odd); s.due = m.now; s.starts += 1; s.rest = b''; s.ends = True
+    def piece(s, m): # what is there in this interval
+        t = s.stream
+        if t.left is None and m.now >= s.due: t.begin(); s.due += s.control.mode(s.control.agreed)[3] * 100; s.due = max(s.due, m.now)
+        b = t.next()
+        if b is None and 'stray' in s.odd and t.number: return bytes([12, 0x8C | t.turn | 2]) + bytes(10) # headers without anything
+        return b
+    def bulk_in(s, m, n):
+        if not s.control.agreed: m.bad('%s: it is asked for pictures without an agreement' % s.name); return None
+        if not s.stream: s.go(m)
+        if s.ends: s.rest = s.piece(m); s.ends = s.rest is None
+        if s.rest is None: return None
+        b, s.rest = s.rest[:n], s.rest[n:]; s.ends = len(b) < n or not s.rest and s.stream.payload % n == 0; s.count += 1; return NOANSWER if s.lose and s.count % s.lose == 0 else b
+    def told(s, m, typ, req, val, idx, n, data, x):
+        if typ == 0x80 and req == 6 and val >> 8 == 3: t = s.texts.get(val & 255, ''); return (bytes([len(t) * 2 + 2, 3]) + t.encode('utf-16-le'))[:n] if t else STALL
+        if typ == 1 and req == 11 and idx == s.vs:
+            e = x['ep'].get(3); s.stream = None
+            if not val: s.alt = 0; s.eps.pop(0x81, None) if not s.bulk else 0; e and e['state'] == 1 and m.bad('%s is told to stop while the controller still listens' % s.name); return b''
+            a = s.alts.get(val)
+            if not a or s.bulk: m.bad('%s has no setting %d' % (s.name, val)); return STALL
+            if not e or e.get('timed') != (a.mps, a.burst, a.mult) or e['load'] != a.load: m.bad('%s: setting %d is chosen, the controller expects something else' % (s.name, val)); return STALL
+            if not s.control.agreed: m.bad('%s is started without an agreement' % s.name); return STALL
+            if s.stream is None: need = struct.unpack_from('<I', s.control.agreed, 22)[0]; a.load < need and any(b.load >= need for b in s.alts.values()) and m.bad('setting %d carries %d bytes, %d are needed' % (val, a.load, need))
+            s.alt = val; s.eps[0x81] = a; s.go(m); return b''
+        if typ & 0x60 == 0x20 and idx == s.vs: r = s.control.answer(typ, req, val, n, data); [m.bad('%s: %s' % (s.name, w)) for w in s.control.wrong]; s.control.wrong.clear(); return STALL if r is None else r
+
 class Unit:
     """DMA remapping hardware: section 11.4.4 of the VT-d specification."""
     def __init__(s, m, status, regions=0, stuck=0): s.m, s.status, s.regions, s.stuck, s.writes = m, status, regions, stuck, 0
@@ -153,7 +198,7 @@ class Unit:
 class Model(Machine):
     def __init__(s, usb2=16, usb3=10, legacy=True, stubborn=False, msi=True, pads=34, power=True, slots=64):
         s.inputs = []
-        super().__init__('usb', ('kernel/drivers/xhci.c', 'kernel/drivers/usb.c', 'kernel/drivers/usb_hid.c', 'kernel/drivers/usb_disk.c', 'kernel/arch/dmar.c'), (
+        super().__init__('usb', ('kernel/drivers/xhci.c', 'kernel/drivers/usb.c', 'kernel/drivers/usb_hid.c', 'kernel/drivers/usb_disk.c', 'kernel/drivers/usb_cam.c', 'kernel/arch/dmar.c'), (
             ((None, ctypes.c_int, ctypes.c_int), lambda c, d: s.inputs.append((c, d))), ((None, ctypes.POINTER(ctypes.c_int32 * 7)), lambda e: s.inputs.append(tuple(e.contents)))))
         s.number('shim_msi', msi); s.usb2, s.usb3, s.stubborn, s.pads, s.nslots, s.power = usb2, usb3, stubborn, pads, slots, power; s.nports = usb2 + usb3
         s.root = {}; s.events = 0; s.legacy = [0x00010001 | 0, 0x0000E011] if legacy else None; s.owned = legacy; s.cleared = 0
@@ -165,7 +210,7 @@ class Model(Machine):
         if not s.lenient or any(w in what for w in ('memory', 'in use', 'freed', 'written behind', 'ring', 'reserved')): super().bad(what)
     # ---- registers
     def chip_reset(s):
-        s.config = 0; s.dcbaap = s.crcr = 0; s.iman = s.imod = 0; s.erstsz = 0; s.erstba = s.erdp = 0; s.ehb = s.ip = False; s.sts = 0; s.running_cmd = False; s.cmd_cycle = 1; s.cmd_at = 0; s.er = None; s.er_at = 0; s.er_cycle = 1; s.slot = {}; s.last_irq = -10**9; s.stuck = None
+        s.config = 0; s.dcbaap = s.crcr = 0; s.iman = s.imod = 0; s.erstsz = 0; s.erstba = s.erdp = 0; s.ehb = s.ip = False; s.sts = 0; s.running_cmd = False; s.cmd_cycle = 1; s.cmd_at = 0; s.er = None; s.er_at = 0; s.er_cycle = 1; s.loud = None; s.slot = {}; s.last_irq = -10**9; s.stuck = None
         for p in s.portsc: s.portsc[p] = 0x2A0 if s.power else 0xA0
     units = {}
     def read(s, o):
@@ -201,7 +246,7 @@ class Model(Machine):
             if v & ~0x7: s.bad('unknown bits in USBCMD: %x' % v)
             if v & 2:
                 if not s.halted: s.bad('reset while the controller runs')
-                s.cmd = 0; s.silent = s.now + MS; s.reset_end = s.now + 3 * MS; s.not_ready = s.now + 5 * MS; s.chip_reset(); s.q = [e for e in s.q if e[2].__name__ not in ('commands', 'transfer', 'poll', 'port_done', 'bulk', 'bulk_done')]; heapq.heapify(s.q); [s.at(s.now + 4 * MS, s.show, p) for p in s.root]; return
+                s.cmd = 0; s.silent = s.now + MS; s.reset_end = s.now + 3 * MS; s.not_ready = s.now + 5 * MS; s.chip_reset(); s.q = [e for e in s.q if e[2].__name__ not in ('commands', 'transfer', 'poll', 'port_done', 'bulk', 'bulk_done', 'timed')]; heapq.heapify(s.q); [s.at(s.now + 4 * MS, s.show, p) for p in s.root]; return
             if v & 1 and not s.cmd & 1: s.begin()
             if not v & 1 and s.cmd & 1: s.at(s.now + 2 * MS, s.stop)
             s.cmd = v & 5
@@ -241,7 +286,9 @@ class Model(Machine):
             if s.er and not s.er[0] <= s.erdp < s.er[0] + s.er[1] * 16: s.bad('read position %x is outside of the event ring' % s.erdp)
             if s.erdp_flag:
                 s.ehb = False
-                if s.er and s.erdp != s.er[0] + s.er_at * 16: s.signal()
+                if s.loud is not None and s.er:
+                    if (s.er_at - 1 - s.loud) % s.er[1] < (s.er_at - (s.erdp - s.er[0]) // 16) % s.er[1]: s.signal()
+                    else: s.loud = None
         else: s.bad('write to register %x' % o)
     def ext_read(s, o): # extended capabilities: USB 2, USB 3, something unknown, and the firmware's
         nxt = lambda n: (n // 4) << 8
@@ -314,13 +361,13 @@ class Model(Machine):
     def stop(s): s.halted = True; s.running_cmd = False
     def error(s): s.sts |= 1 << 2; s.halted = True; s.cmd &= ~1; s.signal() # host system error
     # ---- events
-    def event(s, ptr, status, control):
+    def event(s, ptr, status, control, quiet=False): # quiet: no interrupt because of this one
         if s.halted or not s.er: return
         a, size = s.er; nxt = (s.er_at + 1) % size
         if a + nxt * 16 == s.erdp: return s.bad('the event ring is full')
-        s.wb(a + s.er_at * 16, struct.pack('<QII', ptr, status, control | s.er_cycle), 'event ring'); s.er_at = nxt; s.events += 1
+        s.wb(a + s.er_at * 16, struct.pack('<QII', ptr, status, control | s.er_cycle), 'event ring'); s.loud = s.loud if quiet else s.er_at; s.er_at = nxt; s.events += 1
         if not nxt: s.er_cycle ^= 1
-        s.signal()
+        if not quiet: s.signal()
     def signal(s):
         s.sts |= 8
         if s.ehb or not s.iman & 2 or not s.cmd & 4: return
@@ -339,7 +386,7 @@ class Model(Machine):
         x = s.slot.get(slot); e = x and x['ep'].get(v)
         if not e: return s.bad('doorbell of slot %d, endpoint %d, which is not in use' % (slot, v))
         if e['state'] == 2: return s.bad('doorbell of an endpoint that has halted')
-        e['state'] = 1; s.ep_state(slot, v, 1); s.at(s.now + 10_000, s.transfer if v == 1 else s.bulk if e['bulk'] else s.poll, slot, v, x)
+        e['state'] = 1; s.ep_state(slot, v, 1); s.at(s.now + 10_000, s.transfer if v == 1 else s.bulk if e['bulk'] else s.timed if e.get('timed') else s.poll, slot, v, x)
     def commands(s):
         while not s.halted and s.running_cmd and not s.stuck:
             ptr, st, ctl = s.trb(s.cmd_at, 'command ring')
@@ -400,7 +447,7 @@ class Model(Machine):
         return (d, None, 0) if d.speed >= HIGH else (d, *tt)
     def contexts(s, name, kind, a, ctl, slot, x):
         w = lambda i: struct.unpack('<16I', s.rb(a + i * 64, 64, 'input context')); c = w(0); drop, add = c[0], c[1]; o = s.out(slot)
-        if any(c[2:]) or drop and (kind != 12 or drop & ~add): s.bad('%s: control context %s' % (name, c))
+        if any(c[2:]) or drop and (kind != 12 or drop & 3): s.bad('%s: control context %s' % (name, c))
         if o % 64 or not o: s.bad('%s: device context at %x' % (name, o)); return 17
         sl = w(1); entries = sl[0] >> 27
         if add & 1:
@@ -439,10 +486,19 @@ class Model(Machine):
         if ishub and (not dev.ports or n != len(dev.ports) or think != (dev.ttt if dev.speed == HIGH else 0)): s.bad('hub with %d ports, think time %d' % (n, think))
         if not ishub and (n or think): s.bad('ports of a device that is no hub')
         for i in range(2, 32):
+            if drop >> i & 1 and not add >> i & 1:
+                if i not in x['ep'] or x['ep'][i]['state'] == 1: s.bad('endpoint %d is taken away while it works' % i)
+                x['ep'].pop(i, None); s.wb(o + i * 64, bytes(64), 'device context')
             if not add >> i & 1: continue
             if drop >> i & 1:
                 if i not in x['ep'] or x['ep'][i]['state'] not in (2, 3): s.bad('endpoint %d is made anew while it works' % i)
             elif i in x['ep']: s.bad('endpoint %d is added twice' % i)
+            if i == 3 and isinstance(dev, Cam) and not dev.bulk: # one that sends at fixed times
+                if dev.q.get('tight'): return 8
+                c = w(4); e = x['ep'][3] = s.ep_context(name, c, 5, slot, timed=dev.speed == SUPER); e['timed'] = c[1] >> 16, c[1] >> 8 & 255, c[0] >> 8 & 3; e['load'] = c[4] >> 16; e['runs'] = False
+                iv = lambda a: min(max(a.interval, 1), 16) - 1 + (3 if dev.speed == FULL else 0); fits = [a for a in dev.alts.values() if (a.mps, a.burst, a.mult) == e['timed'] and iv(a) == e['interval'] and a.load == e['load']]
+                if not fits or not 0 < c[4] & 0xFFFF <= e['load']: s.bad('%s: no setting is like %s, interval %d, load %x' % (dev.name, e['timed'], e['interval'], c[4]))
+                s.wb(o + 192, struct.pack('<16I', c[0] | 1, *c[1:]), 'device context'); continue
             real = dev.eps.get((i >> 1) | 0x80 * (i & 1))
             if not real: s.bad('%s has no endpoint %d' % (dev.name, i)); continue
             e = x['ep'][i] = s.ep_context(name, w(i + 1), real.kind | 4 * (i & 1), slot, burst=real.burst); e['bulk'] = real.kind == 2
@@ -460,8 +516,9 @@ class Model(Machine):
         def walk(h): return [y for p in h.ports.values() if p.conn and p.enable for y in ([p.dev] if p.dev.state == 'default' else []) + walk(p.dev)]
         r = next((v for v in s.root.values() if d is v or d in s.below(v)), None); return ([r] if r.state == 'default' else []) + walk(r) if r else []
     def below(s, h): return [y for p in h.ports.values() if p.dev for y in [p.dev] + s.below(p.dev)]
-    def ep_context(s, name, c, kind, slot, ring=True, burst=0):
-        if any(c[5:]) or c[0] & ~0xFF0000 or c[1] & 0x81 or c[1] >> 1 & 3 != 3 or c[1] >> 3 & 7 != kind or c[1] >> 8 & 255 != burst: s.bad('%s: endpoint context %s' % (name, ['%x' % v for v in c[:5]]))
+    def ep_context(s, name, c, kind, slot, ring=True, burst=0, timed=None): # timed: None, or whether there may be several groups in one interval
+        if timed is not None: burst = c[1] >> 8 & 255
+        if any(c[5:]) or c[0] & ~(0xFF0300 if timed else 0xFF0000) or c[1] & 0x81 or c[1] >> 1 & 3 != (3 if timed is None else 0) or c[1] >> 3 & 7 != kind or c[1] >> 8 & 255 != burst: s.bad('%s: endpoint context %s' % (name, ['%x' % v for v in c[:5]]))
         at = c[2] | c[3] << 32
         if not at & 1 or at & 14: s.bad('%s: ring at %x' % (name, at))
         s.own(at & ~15, 4096, 'transfer ring')
@@ -514,13 +571,14 @@ class Model(Machine):
     def answer(s, d, typ, req, val, idx, n, data, x):
         if typ == 0x80 and req == 6:
             what = val >> 8
+            if what == 3 and isinstance(d, Cam): return d.told(s, typ, req, val, idx, n, data, x)
             if what == 3 and d.q.get('serial') and val & 255 == 3: t = d.q['serial'].encode('utf-16-le'); return (bytes([len(t) + 2, 3]) + t)[:n]
             if what == 1: d.asked = True; return b'' + d.device[:n]
             if what == 2: return STALL if val & 255 else d.config[:n]
             return STALL
         if typ == 0 and req == 9:
             if val != d.config[5]: s.bad('%s: configuration %d' % (d.name, val)); return STALL
-            if x['state'] != 'configured': s.bad('%s is configured before the controller knows its endpoints' % d.name)
+            if x['state'] != 'configured' and not isinstance(d, Cam): s.bad('%s is configured before the controller knows its endpoints' % d.name)
             d.state = 'configured'; [e.clear() for e in d.eps.values()]; return b''
         if req == 5 and typ == 0: s.bad('the driver sends SET_ADDRESS itself'); return STALL
         if d.state != 'configured': s.bad('%s gets request %02x %02x before it is configured' % (d.name, typ, req)); return STALL
@@ -536,6 +594,7 @@ class Model(Machine):
                 if val > 1: s.bad('protocol %d' % val)
                 d.protocol[idx] = val; return STALL if d.q.get('no_protocol') else b''
             if req == 9 and val >> 8 == 2: d.leds = data; return b''
+        if isinstance(d, Cam): r = d.told(s, typ, req, val, idx, n, data, x); r is None and s.bad('%s gets an unknown request %02x %02x %04x %04x %d' % (d.name, typ, req, val, idx, n)); return STALL if r is None else r
         if d.ports: return s.hub_answer(d, typ, req, val, idx, n)
         s.bad('%s gets an unknown request %02x %02x %04x %04x %d' % (d.name, typ, req, val, idx, n)); return STALL
     def hub_answer(s, d, typ, req, val, idx, n):
@@ -614,6 +673,37 @@ class Model(Machine):
         at = e['at']; e['at'] += 16
         if code not in (OK, SHORT): e['state'] = 2; s.ep_state(slot, dci, 2); e['at'] = at
         e['next'] = s.now + per; s.event(at, left | code << 24, 32 << 10 | dci << 16 | slot << 24); s.at(e['next'], s.poll, slot, dci, x)
+    # ---- endpoints with something at fixed times. Nothing is ever sent again, and errors do not stop them
+    missing = 0; overruns = 0
+    def timed(s, slot, dci, x, again=False):
+        e = x['ep'].get(dci); d = x['dev']
+        if s.slot.get(slot) is not x or not e or e['state'] != 1 or s.halted or (e['runs'] and not again): return
+        e['runs'] = True; per = 125_000 << e['interval']; tell = lambda at, left, code, quiet=False: s.event(at, left | code << 24, 32 << 10 | dci << 16 | slot << 24, quiet)
+        def block():
+            ptr, st, ctl = s.trb(e['at'], 'ring of a camera')
+            if ctl & 1 == e['cycle'] and ctl >> 10 & 63 == 6: e['at'] = ptr; e['cycle'] ^= 1; ptr, st, ctl = s.trb(e['at'], 'ring of a camera')
+            return (ptr, st, ctl) if ctl & 1 == e['cycle'] else None
+        here = d.where and d.state == 'configured' and d.alt; b = d.piece(s) if here else b''; b = b'' if b is None else b; t = block()
+        if s.missing and t:
+            while s.missing and block(): e['at'] += 16; s.missing -= 1
+            if not block(): s.missing = 0
+            tell(0, 0, 23); t = block()
+        if not t: e['runs'] = False; s.overruns += 1; tell(0, 0, 15); return
+        ptr, st, ctl = t; n = st & 0x1FFFF; mps, burst, _ = e['timed']; k = -(-n // mps); r = k % (burst + 1); want = (-(-k // (burst + 1)) - 1) << 7 | (r - 1 if r else burst) << 16 if d.speed == SUPER else k - 1 << 16
+        if ctl & ~0x800FFFA5 or ctl >> 10 & 63 != 5 or not ctl >> 31 or not ctl & 32 or not ctl & 4 or ctl & 0xF0180 != want or st >> 17 or n != e['load']: s.bad('block of a camera %x %x, %x is expected' % (st, ctl, want))
+        if (ptr & 0xFFFF) + n > 0x10000: s.bad('pictures across a 64 KB boundary')
+        s.own(ptr, n, 'packet of a camera'); d.count += 1; lost = not here or d.lose and d.count % d.lose == 0
+        if len(b) > n: s.bad('%s sends more than fits: %d of %d' % (d.name, len(b), n)); lost = True
+        if not lost: s.wb(ptr, b, 'packet of a camera')
+        tell(e['at'], n if lost else n - len(b), NOANSWER if lost else SHORT if len(b) < n else OK, ctl >> 9 & 1); e['at'] += 16; s.at(s.now + per, s.timed, slot, dci, x, True)
+    # ---- the programs that look at cameras
+    class View(ctypes.Structure): _fields_ = [(k, ctypes.c_int32) for k in ('op', 'result', 'done', 'wrong')] + [(k, ctypes.c_uint32) for k in ('camera', 'mode', 'length', 'number', 'count')]
+    def view(s, i=0): return (s.View * 3).in_dll(s.lib, 'shim_view')[i]
+    def look(s, op, i=0, cam=0, mode=0): v = s.view(i); v.camera, v.mode = cam, mode; v.op = {'begin': 1, 'picture': 2, 'close': 3, 'now': 4, 'watch': 5}[op]; s.lib.shim_look()
+    class Info(ctypes.Structure): _fields_ = [(k, ctypes.c_uint32) for k in ('present', 'running', 'modes', 'pad')] + [('name', ctypes.c_char * 64), ('id', ctypes.c_char * 32)]
+    class Mode(ctypes.Structure): _fields_ = [('format', ctypes.c_uint32), ('width', ctypes.c_uint16), ('height', ctypes.c_uint16), ('interval', ctypes.c_uint32)]
+    def cams(s, i=0): o = s.Info(); s.lib.shim_cameras(i, ctypes.byref(o)); return o
+    def modes(s, i=0): r = []; o = s.Mode(); [r.append((o.format, o.width, o.height, round(1e7 / o.interval, 2))) for n in range(s.cams(i).modes) if not s.lib.shim_mode(i, n, ctypes.byref(o))]; return r
     # ---- bulk endpoints
     def bulk(s, slot, dci, x, again=None):
         e = x['ep'].get(dci); d = x['dev']

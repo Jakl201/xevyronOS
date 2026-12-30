@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.29 (2026-12-30)
+
+Cameras at USB, for photographs in the shell and for calls in Vulpes, the browser made from the source of Firefox. This was tested with cameras that a program on the test computer plays and with a strict model of the USB controller, **not with a real one yet**. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.
+
+### Added
+
+- **Cameras** that follow the standard UVC, as nearly all webcams do, also those in notebooks: with pictures as JPEG, YUY2 or NV12. `photo FILE.jpg` in the shell takes a photograph, `photo -l` lists the cameras and what they can do. Several programs can look at the same time, if they want the same size.
+- **The permission `camera`** for applications. While a camera is on, the menu bar shows a green sign, which no program can hide, and System Settings names the cameras on the page Sound.
+- **The camera in Vulpes**, for calls and other pages. Vulpes asks the user first, and a process that shows pages cannot reach the camera by itself.
+- **Transfers at fixed times** (isochronous) in the driver for USB, and `<sys/camera.h>` for programs in C and C++.
+
+Cameras that only send H.264 are not supported, and brightness or focus cannot be changed.
+
+### Fixed
+
+- **A printer that did not answer in time** was taken by Vulpes for one with black ink and A4 only. It is asked up to three times now.
+
+Programs made for older versions run unchanged. The new version of the package Vulpes needs this version of the system.
+
 ## 0.28 (2026-12-30)
 
 Printers in the network, for the shell and for Vulpes, the browser made from the source of Firefox. This was tested with printers that a program on the test computer plays, **not with a real one yet**. Vulpes is still **not a finished browser**, has to be built from Mozilla's source and is not part of the system.

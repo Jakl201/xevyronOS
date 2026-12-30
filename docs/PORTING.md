@@ -261,7 +261,7 @@ NSS usually is a handful of shared libraries that load each other while the prog
 
 ### The large library
 
-**Firefox opens its windows and shows the web, but it is not a finished browser here.** Protected films (DRM) do not work, it has no camera, and nobody but us has examined its [sandbox](#the-sandbox). So it is a program to try out, not one for passwords and accounts. It is not in the system. `mozilla_large.py pack` makes a package to install, in which it is called **Vulpes**, because Mozilla does not allow a changed Firefox to be called Firefox. Name, picture and settings are in `ports/vulpes`; the name comes from `app.conf` there and nowhere else. To web pages it says that it is Firefox. It also makes pictures of pages without a window:
+**Firefox opens its windows and shows the web, but it is not a finished browser here.** Protected films (DRM) do not work, and nobody but us has examined its [sandbox](#the-sandbox). So it is a program to try out, not one for passwords and accounts. It is not in the system. `mozilla_large.py pack` makes a package to install, in which it is called **Vulpes**, because Mozilla does not allow a changed Firefox to be called Firefox. Name, picture and settings are in `ports/vulpes`; the name comes from `app.conf` there and nowhere else. To web pages it says that it is Firefox. It also makes pictures of pages without a window:
 
 ```
 firefox --headless --screenshot /home/page.png --window-size 1100,800 https://de.wikipedia.org/wiki/Betriebssystem
@@ -321,10 +321,11 @@ What the system does in its own way:
   - *Memory.* Pictures may use half of the memory of the computer and leave an eighth of it free. Above a quarter, or when less than a third is free, a new picture makes Firefox give up those that nobody has used for longest. Without this a page could end the whole browser. `AvailableMemoryWatcherXevyron.cpp` does the same for everything else: Mozilla has such a watcher for Windows, macOS and Linux only, and without one Firefox collects its garbage as if there were always enough.
   - *Speed.* Measured in QEMU on four virtual cores with a turning ring that has a picture on it and is lit for each point: 60 pictures per second with 1,600 triangles at 640 × 480, 45 with smooth edges; with 40,000 triangles and smooth edges 36 at 640 × 480 and 20 at 1280 × 720. So models and simple scenes are fine, and large games are not.
 - **Calls** (WebRTC) use Mozilla's copy of libwebrtc. Its lists of files were made by a program for certain systems, so `mozilla_large.py` reads them as if this were OpenBSD, which is nearest.
-  - *Who does what.* Only the process for sockets reaches the network. The process of the page codes sound and pictures, and it opens the microphone itself. The main process asks the user, but the system cannot tell a page that was allowed from one that was not: a process for pages that a stranger has taken over could listen. The orange sign in the menu bar would show it.
-  - *Addresses.* A page gets a random name like `a1b2….local` instead of the address in the own network, and the other end asks for it by multicast (mDNS). This needed groups in the kernel's network.
-  - *Left out* are the camera (no driver), sharing the screen or a window, and `usrsctp`, the older of the two libraries for data channels.
-  - *Tests.* `firefox_calls` calls itself inside of one page; `firefox_call_two` lets two virtual machines call each other, and `firefox_asks` answers the question for the microphone. The camera is one that Firefox makes up. The virtual microphone hears silence. No service in the web was tried, and no way through a router (TURN).
+  - *Who does what.* Only the process for sockets reaches the network. The process of the page codes sound and pictures, and it opens the microphone itself. The main process asks the user, but the system cannot tell a page that was allowed from one that was not: a process for pages that a stranger has taken over could listen. The orange sign in the menu bar would show it. The camera is different: only the main process can open it, and it hands the pictures to the pages that the user has allowed.
+  - *Addresses.* A page gets a random name like `a1b2….local` instead of the address in the own network, and the other end asks for it by multicast (mDNS). This needed groups in the kernel's network. A page that was allowed to use the camera or the microphone does get the address; that is a rule of Mozilla's, and it makes calls more reliable.
+  - *The camera.* `video_capture_xevyron.cc` connects libwebrtc with `<sys/camera.h>`. It offers what the camera offers, and looks every second whether one has been plugged in or pulled out. The question for the permission already shows the picture of the camera, but only to the user.
+  - *Left out* are sharing the screen or a window, and `usrsctp`, the older of the two libraries for data channels.
+  - *Tests.* `firefox_calls` calls itself inside of one page; `firefox_call_two` lets two virtual machines call each other, and `firefox_asks` answers the question for the microphone. `firefox_camera` does the same for a camera at USB, reads its pictures in the page and pulls it out. One of the two machines in `firefox_call_two` has such a camera too; the other cameras are made up by Firefox. The one at USB is played by `tools/camera.py`. The virtual microphone hears silence. No service in the web was tried, and no way through a router (TURN).
 - **Left out** are updates, Mozilla's experiments (Normandy), reports about crashes and its use, and help for blind people. The settings of Vulpes (`ports/vulpes/prefs.js`) switch off reports to Mozilla about the browser and its use, studies, settings changed from afar, updates and sold advertisements. What Firefox asks computers of Mozilla for by itself was recorded in its first minute, and this is left: lists of withdrawn certificates and dangerous extensions, the list of experiments that one can switch on oneself in the settings under Labs, the country, whether there is a way out into the network, the service for messages from pages, and extensions.
 - **The first start with a new profile** keeps the drive busy for about half a minute in QEMU, because Firefox makes its databases with many small writes that it wants confirmed. After that it is quiet.
 
@@ -335,9 +336,9 @@ The scripts of pages run in processes of their own. If a page finds a mistake in
 | Process | May | Is denied |
 |---|---|---|
 | The first one: windows, files, profile | what the user has allowed the application | `system`, and what the user has taken away |
-| Pages | play and record sound, compile scripts | network, all files, starting programs, `system`, and reaching any other program |
-| Pages from the drive of the user (`file://`) | the same, and read and write files as the first one | network, starting programs, `system` |
-| Connections | use the network, and the folder of the application | files of the user, sound, the microphone, code, starting programs, `system` |
+| Pages | play and record sound, compile scripts | network, the camera, all files, starting programs, `system`, and reaching any other program |
+| Pages from the drive of the user (`file://`) | the same, and read and write files as the first one | network, the camera, starting programs, `system` |
+| Connections | use the network, and the folder of the application | files of the user, sound, the microphone, the camera, code, starting programs, `system` |
 | Decoding films and sounds, helpers | calculate | everything that pages are denied, and sound, the microphone and code |
 
 "Reaching any other program" is `XEV_DENY_OUTSIDE`: no messages to other programs, no list of them, no local sockets by name, no file except those of its own program and the typefaces, and these only to read. What such a process needs, a font, a file for upload, a picture on the screen, it gets from the first process as an open descriptor or as shared memory. `ps -d` shows what each process is denied.
@@ -346,5 +347,4 @@ Limits: the first process checks what the others ask of it, and that is Mozilla'
 
 What has to be done, in this order:
 
-1. **A camera** for calls. Most are at USB (UVC), which needs transfers at fixed times (isochronous) in the driver for USB.
-2. **Printers** of real makes: so far only a program has played one.
+1. **Cameras and printers** of real makes: so far only programs have played them.

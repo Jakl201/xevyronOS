@@ -51,6 +51,12 @@ void ax200_stop(void);
 void hda_init(void);
 int  audio_info(struct audioinfo *o);
 int  audio_input(struct audioinput *o);
+struct file;
+void camera_init(void);                 /* the files /dev/camera0 to 3; the cameras themselves come with USB */
+int  camera_info(u32 i, struct camerainfo *o);
+int  camera_mode(u32 i, u32 n, struct cameramode *o);
+int  camera_start(struct file *f, const struct cameramode *m);
+int  camera_frame(struct file *f, struct cameraframe *o);
 void audio_set(int volume, int muted);          /* -1 leaves a value as it is */
 void machine_info(struct hwinfo *o);
 

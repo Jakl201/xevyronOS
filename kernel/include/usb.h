@@ -1,5 +1,5 @@
 /* USB. xhci.c drives the controllers, usb.c finds the devices and runs hubs, usb_hid.c turns the reports of keyboards and
- * mice into input, usb_disk.c makes disks of sticks and drives. Each controller has one kernel thread that does everything
+ * mice into input, usb_disk.c makes disks of sticks and drives, usb_cam.c takes the pictures of cameras. Each controller has one kernel thread that does everything
  * that has to wait; reports are taken by the interrupt handler, and disks have a thread of their own. */
 #pragma once
 #include <sched.h>
@@ -14,8 +14,10 @@ struct usb_dev;
 struct trb { u64 ptr; u32 status, control; };
 struct usb_ring { struct trb *trb; phys_t phys; u32 at, cycle; };
 
-enum { EP_BULK = 2, EP_INTERRUPT };
-struct usb_ep {                                 /* an interrupt endpoint: the device sends reports through it; or a bulk endpoint */
+enum { EP_ISOCH = 1, EP_BULK, EP_INTERRUPT };
+#define STREAM_CHUNK 65536u
+#define STREAM_CHUNKS 32
+struct usb_ep {                                 /* an interrupt endpoint: the device sends reports through it; or a bulk endpoint; or a stream */
     struct usb_dev *dev;
     void (*got)(struct usb_ep *e, const u8 *data, u32 len); /* called by the interrupt handler */
     void *arg;
@@ -29,6 +31,13 @@ struct usb_ep {                                 /* an interrupt endpoint: the de
     u8 code;                                    /* how, */
     u32 left;                                   /* how much of it has not been moved, */
     phys_t last;                                /* and which one it was */
+    bool stream;                                /* always on its way: `got` gets each piece, NULL for one that was lost */
+    u8 mult;                                    /* only at USB 3: groups of packets in one interval, minus one */
+    u32 each, count;                            /* the memory for one piece, how many pieces wait at the same time, */
+    u32 head, pending, turn, every;             /* the oldest of them in the ring, how many are there; every how many of them there is an interrupt */
+    bool dry;                                   /* the last thing we have heard is that there was nothing for it to do */
+    u64 heard;                                  /* when the last piece came. At fixed times there is always one, even if it is empty */
+    phys_t chunk[STREAM_CHUNKS];                /* where they are, STREAM_CHUNK bytes each */
 };
 struct usb_iface { struct usb_ep *ep, *in, *out; u16 report_len; u8 number, cls, sub, proto; }; /* ep: for reports; in, out: bulk */
 
@@ -43,7 +52,7 @@ struct usb_dev {
     u8 neps, nifs;
     bool slow;                                  /* it did not answer in time before: wait longer */
     u16 vendor, product, mps0;
-    u8 serial;                                  /* which of its texts is the serial number */
+    u8 serial, product_text;                    /* which of its texts are the serial number and the name */
     u32 route;                                  /* the ports on the way here, four bits for each hub */
     struct usb_ep ep[USB_EPS];
     struct usb_iface iface[USB_EPS];
@@ -51,6 +60,7 @@ struct usb_dev {
     phys_t ctx;
     struct usb_hub *hub;                        /* if it is one */
     struct usb_disk *disk;
+    struct usb_cam *cams;
 };
 
 struct usb_port { struct usb_dev *child; u64 since, again; u8 tries; }; /* again: when to try the next time */
@@ -69,6 +79,7 @@ struct xhci {
     volatile u8 *cap, *op, *rt, *db;            /* its four groups of registers */
     u32 ctx, ports, slots, pads;                /* ctx: size of a context; pads: pages the controller wants for itself */
     bool wide, halted;                          /* wide: reaches memory above 4 GiB */
+    u32 version;                                /* 0x100: 1.0 */
     u8 usb2[32], usb3[32];                      /* ports that are the USB 2 side of a socket, and the USB 3 side */
     u64 *dcbaa;                                 /* where the contexts of the devices are, by slot */
     phys_t dcbaa_phys, pad_phys, in_phys, buf_phys;
@@ -95,6 +106,11 @@ int  xhci_configure(struct usb_dev *d);         /* its endpoints */
 int  xhci_make_hub(struct usb_dev *d);
 int  xhci_listen(struct usb_ep *e);             /* start to take reports */
 int  xhci_restart(struct usb_ep *e);            /* the same after an error */
+/* A stream: `dev`, `type`, `addr`, `dci`, `mps`, `burst`, `mult`, `interval`, `len` (what one interval can bring), `got` and `arg` are set before. -ENOSPC: the wires have no
+ * room for it any more. Between open and start the device is told to begin. */
+int  xhci_stream_open(struct usb_ep *e);
+void xhci_stream_start(struct usb_ep *e);
+void xhci_stream_close(struct usb_ep *e);
 /* Bulk transfers may be made by any thread, one at a time for each endpoint. buf: does not cross a 64 KB boundary. Returns the number of bytes,
  * -EPIPE when the device refuses, -EIO, -ETIMEDOUT, or -ENODEV when *gone is set: then e and its device do not exist any more. */
 int  usb_bulk(struct usb_ep *e, phys_t buf, u32 len, u32 ms, const volatile bool *gone);
@@ -110,6 +126,8 @@ int  usb_control(struct usb_dev *d, u8 type, u8 request, u16 value, u16 index, v
 
 /* usb.c */
 void usb_serial(struct usb_dev *d, char *out, size_t cap); /* the number of this very device, "" when it has none */
+void usb_text(struct usb_dev *d, u8 which, char *out, size_t cap); /* one of its texts, as UTF-8 */
+const char *usb_place(struct usb_dev *d);        /* "11.4": port 4 of the hub at port 11 */
 bool usb_start(struct xhci *x);                 /* the controller runs: look at all of its ports */
 u64  usb_work(struct xhci *x);                  /* -> when to come back at the latest */
 void usb_forget(struct xhci *x);                /* the controller has been reset */
@@ -125,3 +143,10 @@ void udisk_attach(struct usb_dev *d, struct usb_iface *i);
 void udisk_detach(struct usb_dev *d);           /* before the device is closed */
 void udisk_closed(struct usb_disk *u);          /* and afterwards: nothing is written to its memory any more */
 void udisk_work(struct usb_dev *d);
+
+/* usb_cam.c: cameras that follow the standard UVC, which nearly all do. conf: the whole configuration of the device */
+bool cam_there(const u8 *conf, u32 n);
+int  cam_attach(struct usb_dev *d, const u8 *conf, u32 n); /* -> how many it has */
+void cam_detach(struct usb_dev *d);             /* the same two steps as for disks */
+void cam_closed(struct usb_cam *c);
+void cam_work(struct usb_dev *d);

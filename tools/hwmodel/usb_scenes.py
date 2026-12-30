@@ -269,4 +269,74 @@ def fast(m):
     t = do(m, t + 9 * S, 2 * S, lambda: ok('the program hears about it', m.result()[1] in (ENODEV, EIO), m.result()[:2]), lambda: eq('all of them are found again', num(m, 'shim_disks'), 4), lambda: m.job('read', 'usb3', 0, 128), lambda: eq('and work', m.result()[1], 0), lambda: m.pull(h, 2), lambda: eq('a hub pulled out with what is behind it', num(m, 'shim_disks'), 3), lambda: m.disconnect(19), lambda: eq('and the other one', num(m, 'shim_disks'), 2))
     return t
 
+# ---------------------------------------------------------------- cameras
+SMALL = [('jpeg', [(320, 240, [30, 15]), (640, 480, [30])]), ('yuy2', [(160, 120, [30]), (320, 240, [10])])]; EBUSY, ENOSPC, EAGAIN = -16, -28, -11
+def answers(m, what, want, i=0): return lambda: eq(what, m.view(i).result, want)
+def watch(m, t, what, seconds, least, most, i=0, cam=0, mode=0, wrong=0):
+    """Begin, look for some seconds and close. Returns the time after it"""
+    v = m.view(i); had = {}
+    m.at(t, m.look, 'begin', i, cam, mode); m.at(t + 300 * MS, answers(m, what + ': it begins', 0, i)); m.at(t + 301 * MS, lambda: (had.update(n=v.count, w=v.wrong), m.look('watch', i)))
+    def end(): v.op = 0; n = v.count - had['n']; ok('%s: between %d and %d pictures' % (what, least, most), least <= n <= most, n); eq(what + ': none of them has a mistake', v.wrong - had['w'], wrong)
+    m.at(t + 300 * MS + seconds * S, end); m.at(t + 600 * MS + seconds * S, m.look, 'close', i); return int(t + 900 * MS + seconds * S)
+
+@scene()
+def cameras(m):
+    """Cameras of three speeds, also behind hubs: what they can do, pictures in all formats, two programs at the same time."""
+    a, b, h, c = Cam('high', HIGH, SMALL), Cam('super', SUPER, SMALL, settings=(1024,), burst=3, mult=1, bytes_=8000, label='Kamera für alle  '), hub(4), Cam('full', FULL, [('jpeg', [(160, 120, [15])])], settings=(256, 1023), label=''); h.ports[2].dev = c; base = {}
+    m.at(S, lambda: base.update(pages=num(m, 'shim_pages'), heap=num(m, 'shim_heap'))); m.at(2 * S, m.connect, 3, a); m.at(3 * S, m.connect, 20, b); m.at(4 * S, m.connect, 5, h)
+    def found():
+        ok('found', said(m, 'port 3: 100a:000a, high speed, camera') and said(m, 'port 20: 100a:000a, super speed, camera') and said(m, 'port 5.2: 100a:000a, full speed, camera'), m.lines)
+        eq('their names', [m.cams(i).name.decode() for i in range(4)], ['Model Camera', 'Kamera für alle', 'USB camera', '']); eq('where they are', [m.cams(i).id.decode() for i in range(4)], ['100a:000a-3-1', '100a:000a-20-1', '100a:000a-5.2-1', '']); eq('what they can do', m.modes(), [(1, 320, 240, 30), (1, 320, 240, 15), (1, 640, 480, 30), (2, 160, 120, 30), (2, 320, 240, 10)]); eq('nobody looks yet', (m.cams().running, a.alt, a.starts), (0, 0, 0))
+    m.at(6 * S, found); t = 6.5 * S
+    t = watch(m, t, 'JPEG', 2, 55, 62); m.at(t, lambda: eq('switched off after the last one has left', (a.alt, a.stream, m.cams().running), (0, None, 0))); t = watch(m, t, 'JPEG, large', 1, 27, 32, mode=2); t = watch(m, t, 'YUY2', 1, 27, 32, mode=3); t = watch(m, t, 'USB 3', 1, 27, 32, cam=1, mode=2); t = watch(m, t, 'a slow one behind a hub', 2, 26, 32, cam=2)
+    m.at(t, m.look, 'begin', 0, 0, 0); v = m.view
+    t = do(m, t + 300 * MS, 200 * MS, answers(m, 'the first program begins', 0), lambda: m.look('begin', 1, 0, 0), answers(m, 'a second one with the same format', 0, 1), lambda: m.look('begin', 2, 0, 3), answers(m, 'a third one with another format: not now', EBUSY, 2), lambda: eq('the camera was started only once more', a.starts, 4), lambda: m.look('close', 0), lambda: m.look('picture', 1), answers(m, 'the second one still gets pictures', 0, 1), lambda: ok('and they are right', v(1).count and not v(1).wrong, (v(1).count, v(1).wrong)),
+        lambda: (m.look('now', 1)), answers(m, 'there is one already', 0, 1), lambda: m.look('begin', 2, 1, 0), answers(m, 'another camera at the same time', 0, 2), lambda: m.look('picture', 2), answers(m, 'both at once', 0, 2), lambda: m.look('close', 1), lambda: m.look('close', 2), lambda: eq('all of them are off', (a.alt, b.alt, c.alt), (0, 0, 0)), lambda: [m.disconnect(p) for p in (3, 20, 5)])
+    return do(m, t, S, lambda: eq('no memory is lost', (num(m, 'shim_pages'), num(m, 'shim_heap')), (base['pages'], base['heap'])), lambda: eq('nothing is left', [m.cams(i).present for i in range(4)], [0] * 4))
+
+@scene()
+def camera_bulk(m):
+    """Cameras that send whenever there is room, with payloads of many sizes, and errors on the way."""
+    a, b, c = Cam('bulk', HIGH, SMALL, bulk=True, payload=lambda r: 16384), Cam('bulk 3', SUPER, SMALL, bulk=True, burst=7, payload=lambda r: 100000), Cam('small payloads', HIGH, SMALL, bulk=True, payload=lambda r: 3000, lose=150); [m.at((1 + i) * S, m.connect, p, x) for i, (p, x) in enumerate(((3, a), (20, b), (4, c)))]; base = {}
+    m.at(4 * S, lambda: (ok('found', said(m, 'port 3: 100a:000a, high speed, camera') and said(m, 'ways to take a picture, bulk'), m.lines), base.update(pages=num(m, 'shim_pages'), heap=num(m, 'shim_heap')))); t = 4.5 * S
+    t = watch(m, t, 'JPEG', 1, 27, 32); t = watch(m, t, 'YUY2', 1, 27, 32, mode=3); t = watch(m, t, 'large payloads', 1, 27, 32, cam=1, mode=2); t = watch(m, t, 'large payloads, YUY2', 1, 9, 12, cam=1, mode=4); t = watch(m, t, 'transfers that fail', 2, 20, 61, cam=2); t = watch(m, t, 'a second time', 1, 27, 32)
+    return do(m, t, S, lambda: eq('no memory is lost', (num(m, 'shim_pages'), num(m, 'shim_heap')), (base['pages'], base['heap'])))
+
+@scene()
+def camera_odd(m):
+    """What cameras do that are less well made, packets that get lost, and times that the controller has missed."""
+    odd = [Cam('no ends', HIGH, SMALL, odd=('no_end',)), Cam('always the same bit', HIGH, SMALL, odd=('no_turn',)), Cam('empty headers', HIGH, SMALL, odd=('stray',)), Cam('losses', HIGH, SMALL, lose=900), Cam('silent losses', HIGH, SMALL, odd=('gaps',)), Cam('new', HIGH, SMALL, version=0x150, first=3), Cam('older', HIGH, SMALL, version=0x110)]
+    t = S
+    for i, x in enumerate(odd): m.at(t, m.connect, 3, x); t = watch(m, t + S, x.name, 1.5, 30 if x.lose or 'gaps' in x.odd else 36, 46); m.at(t, m.disconnect, 3); t += S / 2
+    x = Cam('misses', HIGH, SMALL); m.at(t, m.connect, 3, x); had = {}; t += S; m.at(t, m.look, 'begin'); m.at(t + 300 * MS, m.look, 'watch')
+    for i in range(6): m.at(t + 500 * MS + i * 100 * MS, setattr, m, 'missing', 1 + i * 11)
+    t = do(m, t + 1500 * MS, 700 * MS, lambda: (ok('the controller has missed some', m.view().count > 25, m.view().count), had.update(n=m.view().count)), lambda: setattr(m, 'missing', 500), lambda: had.update(n=m.view().count), lambda: ok('it has missed everything that waited: the driver notices and goes on', m.overruns and m.view().count - had['n'] > 15, (m.overruns, m.view().count - had['n'], m.lines[-2:])), lambda: eq('no picture has a mistake', m.view().wrong, 0), lambda: setattr(m.view(), 'op', 0), lambda: m.look('close'))
+    y = Cam('no room', HIGH, SMALL, tight=True); return do(m, t, S, lambda: m.disconnect(3), lambda: m.connect(4, y), lambda: m.look('begin'), answers(m, 'no room on the wires is an error of its own', ENOSPC), lambda: y.q.pop('tight'), lambda: m.look('begin'), answers(m, 'later there is some', 0), lambda: m.look('picture'), answers(m, 'and it works', 0), lambda: m.look('close'))
+
+@scene()
+def camera_pulled(m):
+    """Pulled out at any moment, while programs wait for pictures; and a controller that breaks down."""
+    base = {}; t = 2 * S; m.at(t - 1, lambda: base.update(pages=num(m, 'shim_pages'), heap=num(m, 'shim_heap'))); left = []
+    for i in range(36):
+        x = Cam('pulled', SUPER if i % 3 == 1 else HIGH, SMALL, bulk=i % 3 == 2, **({'settings': (1024,), 'burst': 2, 'bytes_': 3072} if i % 3 == 1 else {})); p = 20 if i % 3 == 1 else 4; d = int(1000 * MS + (i * 0.37 if i < 18 else i * 11) * MS)
+        m.at(t, m.connect, p, x); m.at(t + 1000 * MS, m.look, 'begin'); m.at(t + 1000 * MS + (i % 5) * 9 * MS, m.look, 'begin', 1); m.at(t + 1100 * MS, m.look, 'watch'); m.at(t + 1120 * MS, m.look, 'watch', 1); m.at(t + d, m.disconnect, p); m.at(t + d + 600 * MS, lambda: left.append((m.view(0).op, m.view(0).result, m.view(1).op, m.view(1).result)))
+        m.at(t + d + 700 * MS, m.look, 'close'); m.at(t + d + 700 * MS, m.look, 'close', 1); t += d + 1200 * MS
+    t = do(m, t, S, lambda: ok('every program has been told', len(left) == 36 and all(a == c == 0 and b in (ENODEV, -22) and e in (ENODEV, -22) for a, b, c, e in left), left), lambda: eq('no memory is lost', (num(m, 'shim_pages'), num(m, 'shim_heap')), (base['pages'], base['heap'])))
+    x = Cam('last', HIGH, SMALL); return do(m, t, 1.5 * S, lambda: m.connect(4, x), lambda: m.look('begin'), lambda: m.look('watch'), m.error, answers(m, 'the controller breaks down: the program hears about it', ENODEV), lambda: m.look('close'), lambda: m.look('begin'), answers(m, 'afterwards the camera is there again', 0), lambda: m.look('picture'), answers(m, 'and works', 0), lambda: m.look('close'))
+
+@scene()
+def camera_garbage(m):
+    """Descriptions of cameras with mistakes in them: such a camera may not work, but nothing else suffers."""
+    import random
+    r = random.Random(11); good = keyboard(); base = {}; t = 3 * S; m.connect(1, good); m.at(t - 1, lambda: base.update(pages=num(m, 'shim_pages'), heap=num(m, 'shim_heap'))); tried = []; m.at(t - 1, setattr, m, 'lenient', True)
+    for i in range(170):
+        x = Cam('odd', SUPER if i % 4 == 3 else HIGH, SMALL, bulk=i % 5 == 4, vid=0x7000 + i, **({'settings': (1024,), 'burst': 2, 'bytes_': 3072} if i % 4 == 3 else {})); c = bytearray(x.config)
+        for _ in range(r.randrange(1, 7)):
+            k = r.randrange(9 if i % 7 else 2, len(c)); c[k] = r.choice((0, 1, 2, 0x7F, 0x80, 0xFF, r.randrange(256))) if r.randrange(3) else c[k] ^ 1 << r.randrange(8)
+        x.config = bytes(c) if i % 6 else bytes(c[:r.randrange(9, len(c))]); p = 20 if x.speed == SUPER else 2; m.at(t, m.connect, p, x)
+        for k in range(3): m.at(t + 700 * MS + k * 400 * MS, lambda k=k, n=r.randrange(6): (m.look('close'), m.cams().present and tried.append(m.cams().modes))); m.at(t + 750 * MS + k * 400 * MS, m.look, 'begin', 0, 0, r.randrange(5)); m.at(t + 950 * MS + k * 400 * MS, m.look, 'now')
+        m.at(t + 2000 * MS, m.disconnect, p); m.at(t + 2100 * MS, m.look, 'close'); t += 4 * S
+    m.at(t - 1, setattr, m, 'lenient', False)
+    return do(m, t + S, 40 * MS, lambda: ok('most of them could be tried', len(tried) > 200, len(tried)), lambda: eq('nothing is lost', (num(m, 'shim_pages'), num(m, 'shim_heap')), (base['pages'], base['heap'])), m.inputs.clear, lambda: m.send(good, 0x81, keys(0, 4)), lambda: ok('the keyboard still works', m.inputs[-1:] == [(A, 1)], m.inputs))
+
 if __name__ == '__main__': main(Model)

@@ -135,6 +135,7 @@ static void kinit(void *arg) {
     mount_root();
     devfs_add("cmdline", &cmdline_ops, NULL, 0444);
     devfs_add("log", &log_ops, NULL, 0222);
+    camera_init();
     tty_console_init();
     serial_enable_irq();
     fb_splash(70);

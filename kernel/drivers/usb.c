@@ -6,7 +6,7 @@
 #define MS 1000000ull
 #define TRIES 5
 
-static const char *place(struct usb_dev *d) { /* "11.4": port 4 of the hub at port 11 */
+const char *usb_place(struct usb_dev *d) { /* "11.4": port 4 of the hub at port 11 */
     static char s[32];
     int n = snprintf(s, sizeof s, "%u", d->root);
     for (int i = 0; i < d->depth; i++) n += snprintf(s + n, sizeof s - (size_t)n, ".%u", d->route >> 4 * i & 15);
@@ -100,8 +100,10 @@ static void detach(struct usb_dev *d) {
     struct usb_disk *disk = d->disk;
     hid_detach(d);
     udisk_detach(d);
+    cam_detach(d);
     xhci_close(d);
     if (disk) udisk_closed(disk);
+    cam_closed(d->cams);
     kfree(h);
     kfree(d);
 }
@@ -160,6 +162,7 @@ static int setup(struct usb_dev *d) {
     d->cls = b[4];
     d->vendor = (u16)(b[8] | b[9] << 8);
     d->product = (u16)(b[10] | b[11] << 8);
+    d->product_text = b[15];
     d->serial = b[16];
 
     u8 *c = kmalloc(PAGE_SIZE), conf = 0;
@@ -169,20 +172,23 @@ static int setup(struct usb_dev *d) {
         n = usb_control(d, 0x80, 6, 0x0200, 0, c, (u16)CLAMP(c[2] | c[3] << 8, 9, (int)PAGE_SIZE));
         if (n >= 9) read_config(d, c, (u32)n);
     }
-    kfree(c);
-    if (n < 9) return -EIO;
+    if (n < 9) { kfree(c); return -EIO; }
     u32 is = 0;
-    if (d->neps) {
-        if (xhci_configure(d) || usb_control(d, 0, 9, conf, 0, NULL, 0) < 0) return -EIO;
-        if (d->cls == 9) { if (hub_attach(d)) return -EIO; }
+    int cameras = 0;
+    bool sees = d->cls != 9 && cam_there(c, (u32)n);
+    if (d->neps || sees) {
+        if ((d->neps && xhci_configure(d)) || usb_control(d, 0, 9, conf, 0, NULL, 0) < 0) { kfree(c); return -EIO; }
+        if (sees) cameras = cam_attach(d, c, (u32)n);
+        if (d->cls == 9) { if (hub_attach(d)) { kfree(c); return -EIO; } }
         else for (int i = 0; i < d->nifs; i++) {
             if (d->iface[i].cls == 3 && d->iface[i].ep) is |= hid_attach(d, &d->iface[i]);
             else if (d->iface[i].cls == 8) udisk_attach(d, &d->iface[i]);
         }
     }
-    klog("usb: port %s: %04x:%04x, %s speed, ", place(d), d->vendor, d->product, speeds[d->speed]);
+    kfree(c);
+    klog("usb: port %s: %04x:%04x, %s speed, ", usb_place(d), d->vendor, d->product, speeds[d->speed]);
     if (d->hub) klog("hub with %u ports\n", d->ports);
-    else klog("%s\n", d->disk ? "storage" : is == 3 ? "keyboard and mouse" : is == HID_KEYBOARD ? "keyboard" : is == HID_MOUSE ? "mouse" : "no driver");
+    else klog("%s\n", d->disk ? "storage" : cameras ? "camera" : is == 3 ? "keyboard and mouse" : is == HID_KEYBOARD ? "keyboard" : is == HID_MOUSE ? "mouse" : "no driver");
     return 0;
 }
 void usb_serial(struct usb_dev *d, char *out, size_t cap) {
@@ -190,6 +196,21 @@ void usb_serial(struct usb_dev *d, char *out, size_t cap) {
     size_t l = 0;
     int n = d->serial ? usb_control(d, 0x80, 6, (u16)(0x0300 | d->serial), 0x0409, b, 126) : 0;
     for (int i = 2; i + 1 < MIN(n, (int)b[0]) && l + 1 < cap; i += 2) if (b[i] > ' ' && b[i] < 127 && !b[i + 1]) out[l++] = (char)b[i];
+    out[l] = 0;
+}
+void usb_text(struct usb_dev *d, u8 which, char *out, size_t cap) {
+    u8 b[256] = {0};
+    size_t l = 0;
+    int n = which ? usb_control(d, 0x80, 6, (u16)(0x0300 | which), 0x0409, b, 254) : 0;
+    for (int i = 2; i + 1 < MIN(n, (int)b[0]) && l + 4 < cap; i += 2) {
+        u32 c = b[i] | (u32)b[i + 1] << 8;
+        if (c < ' ' || c == 127 || (c >= 0x80 && c < 0xA0) || (c >= 0xD800 && c < 0xE000)) continue;
+        if (c == ' ' && !l) continue;
+        if (c < 0x80) out[l++] = (char)c;
+        else if (c < 0x800) { out[l++] = (char)(0xC0 | c >> 6); out[l++] = (char)(0x80 | (c & 63)); }
+        else { out[l++] = (char)(0xE0 | c >> 12); out[l++] = (char)(0x80 | (c >> 6 & 63)); out[l++] = (char)(0x80 | (c & 63)); }
+    }
+    while (l && out[l - 1] == ' ') l--;
     out[l] = 0;
 }
 static struct usb_dev *attach(struct usb_hub *h, u8 p, int try) {
@@ -236,7 +257,7 @@ static void port_work(struct usb_hub *h, u8 p) {
     if (s < 0) return;
     bool there = s & PORT_CONNECTED;
     if (q->child && (!there || s & PORT_NEW || !(s & PORT_ENABLED))) {
-        klog("usb: port %s: %s\n", place(q->child), there && !(s & PORT_NEW) ? "lost the device" : "unplugged");
+        klog("usb: port %s: %s\n", usb_place(q->child), there && !(s & PORT_NEW) ? "lost the device" : "unplugged");
         detach(q->child);
         q->child = NULL;
         q->tries = now_ns() - q->since > 60000 * MS ? 0 : q->tries + 1;
@@ -295,14 +316,19 @@ u64 usb_work(struct xhci *x) {
         if (!d) continue;
         hid_work(d);
         udisk_work(d);
+        cam_work(d);
         for (int i = 0; i < d->neps; i++) {
             struct usb_ep *e = &d->ep[i];
+            if (e->stream && e->got && e->type == EP_ISOCH && !e->error) { /* silence: the controller has missed all that waited, and does nothing any more */
+                if (now_ns() - e->heard < 300 * MS) next = MIN(next, now_ns() + 150 * MS);
+                else { e->error = 1; e->errors++; e->retry = 0; }
+            }
             if (!e->error) continue;
             if (now_ns() < e->retry) { next = MIN(next, e->retry); continue; }
             u8 code = e->error;
             e->error = 0;
             if (e->errors <= 8 && !xhci_restart(e)) continue;
-            klog("usb: port %s: too many errors, code %u\n", place(d), code);
+            klog("usb: port %s: too many errors, code %u\n", usb_place(d), code);
             struct usb_hub *h = d->at; /* begin again with this device */
             struct usb_port *q = &h->port[d->port];
             u8 port = d->port;

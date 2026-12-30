@@ -7,7 +7,8 @@
 #include <usb.h>
 #include <klog.h>
 
-#define RING 256                    /* blocks in a ring: one page. In all but the event ring the last one leads back to the first */
+#define RING 256                    /* blocks in a ring: one page. The last one leads back to the first */
+#define EVENTS 1024                 /* in the event ring: more than all streams together can wait for, so it never gets full */
 #define MS 1000000ull
 
 enum { USBCMD = 0x00, USBSTS = 0x04, PAGESIZE = 0x08, CRCR = 0x18, DCBAAP = 0x30, CONFIG = 0x38 };
@@ -25,14 +26,16 @@ enum { IMAN = 0x20, IMOD = 0x24, ERSTSZ = 0x28, ERSTBA = 0x30, ERDP = 0x38 };
 #define PORT_POWER (1u << 9)
 #define PORT_KEEP (PORT_POWER | 3u << 14)   /* the only bits a write has to repeat: power and indicator */
 
-enum { TRB_NORMAL = 1, TRB_SETUP, TRB_DATA, TRB_STATUS, TRB_LINK = 6, TRB_ENABLE = 9, TRB_DISABLE, TRB_ADDRESS, TRB_CONFIGURE, TRB_EVALUATE, TRB_RESET_EP,
+enum { TRB_NORMAL = 1, TRB_SETUP, TRB_DATA, TRB_STATUS, TRB_ISOCH, TRB_LINK, TRB_ENABLE = 9, TRB_DISABLE, TRB_ADDRESS, TRB_CONFIGURE, TRB_EVALUATE, TRB_RESET_EP,
        TRB_STOP_EP, TRB_DEQUEUE, TRB_NOTHING = 23, EV_TRANSFER = 32, EV_COMMAND, EV_PORT };
 #define T(type) ((u32)(type) << 10)
 #define ISP (1u << 2)                       /* tell about short packets */
 #define IOC (1u << 5)                       /* tell when it is done */
 #define IDT (1u << 6)                       /* the data is in the block itself */
+#define BEI (1u << 9)                       /* tell, but without an interrupt */
+#define SIA (1u << 31)                      /* as soon as possible, not at a certain time */
 #define DIR_IN (1u << 16)
-enum { OK = 1, STALL = 6, SHORT = 13, WRONG_STATE = 19, STOPPED = 26, STOPPED_SHORT = 28 };
+enum { OK = 1, STALL = 6, NO_RESOURCES, NO_BANDWIDTH, SHORT = 13, UNDERRUN, OVERRUN, WRONG_STATE = 19, MISSED = 23, STOPPED = 26, STOPPED_SHORT = 28 };
 
 static struct xhci *controllers;
 static bool stopping;               /* the machine goes off: nobody can sleep any more */
@@ -86,6 +89,53 @@ static struct trb *ring_put(struct usb_ring *r, u64 ptr, u32 status, u32 control
     return t;
 }
 
+/* ---- streams: an endpoint that has something at every moment, such as a camera. Many blocks wait for it, so nothing is lost while the
+ * processor does something else; each one is used again as soon as it has been emptied. ---- */
+static void stream_put(struct usb_ep *e, phys_t buf) {
+    struct xhci *x = e->dev->hc;
+    u32 how = T(TRB_NORMAL);
+    if (e->type == EP_ISOCH) {
+        u32 packets = (e->len + e->mps - 1u) / e->mps, group = e->burst + 1u, rest = packets % group;
+        how = T(TRB_ISOCH) | SIA;
+        if (x->version >= 0x100) how |= e->dev->speed == USB_SUPER ? ((packets + group - 1) / group - 1) << 7 | (rest ? rest - 1 : e->burst) << 16 : (packets - 1) << 16;
+    }
+    if (++e->turn % e->every && x->version >= 0x100) how |= BEI; /* one interrupt in a millisecond is enough */
+    ring_put(&e->ring, buf, e->len, how | IOC | ISP);
+    e->pending++;
+}
+static void on_stream(struct xhci *x, struct usb_ep *e, const struct trb *t, u32 code, u32 left) {
+    if (code == UNDERRUN || code == OVERRUN) { /* it has found nothing. Either we were too slow for once, or it has missed all that waited: then we would wait for each other */
+        if (!e->dry) doorbell(x, e->dev->slot, e->dci);
+        else if (!e->error) { e->error = (u8)code; e->retry = 0; xhci_kick(x); }
+        e->dry = true;
+        return;
+    }
+    if (code != MISSED) { e->heard = now_ns(); e->dry = false; }
+    if (code == MISSED) return;             /* the next event shows how many are missing */
+    u64 n = (t->ptr - e->ring.phys) / sizeof *t, skip = (n + RING - 1 - e->head) % (RING - 1);
+    if (n >= RING - 1 || skip >= e->pending) return;
+    bool ring = false, good = code == OK || code == SHORT;
+    if (e->type == EP_BULK && !good) {      /* it has stopped. An isochronous one goes on after errors */
+        e->error = (u8)code;
+        if (e->errors < 255) e->errors++;
+        e->retry = now_ns() + 10 * MS;
+        xhci_kick(x);
+        return;
+    }
+    if (good) e->errors = 0;
+    for (;; skip--) {
+        struct trb *b = &e->ring.trb[e->head];
+        phys_t buf = b->ptr;
+        ring |= !(b->control & BEI);
+        e->head = (e->head + 1) % (RING - 1);
+        e->pending--;
+        e->got(e, !skip && good ? phys_to_virt(buf) : NULL, !skip && good ? e->len - MIN(left, e->len) : 0);
+        stream_put(e, buf);
+        if (!skip) break;
+    }
+    if (ring) doorbell(x, e->dev->slot, e->dci);
+}
+
 /* ---- events ---- */
 void xhci_kick(struct xhci *x) { x->work = true; wq_wake_all(&x->q); }
 
@@ -105,6 +155,7 @@ static void on_transfer(struct xhci *x, const struct trb *t) {
     for (int i = 0; i < d->neps; i++) {
         struct usb_ep *e = &d->ep[i];
         if (e->dci != dci) continue;
+        if (e->stream) { if (e->got) on_stream(x, e, t, code, left); return; }
         if (e->type == EP_BULK) {
             if (t->ptr != e->last || e->done) return;
             e->code = (u8)code;
@@ -154,7 +205,7 @@ static int take_events(struct xhci *x) { /* interrupts are off */
             break;
         }
         }
-        if (++x->ev.at == RING) { x->ev.at = 0; x->ev.cycle ^= 1; }
+        if (++x->ev.at == EVENTS) { x->ev.at = 0; x->ev.cycle ^= 1; }
     }
     if (n) wr64(x->rt, ERDP, (x->ev.phys + x->ev.at * sizeof(struct trb)) | 1 << 3); /* up to here; ready for the next interrupt */
     return n;
@@ -235,6 +286,10 @@ static void in_endpoint0(struct usb_dev *d) {
     e[4] = 8;
 }
 
+static void stream_free(struct usb_ep *e) { /* from now on nobody expects anything of it */
+    e->got = NULL;
+    for (int i = 0; i < STREAM_CHUNKS; i++) if (e->chunk[i]) { pmm_free_run(e->chunk[i], STREAM_CHUNK / PAGE_SIZE); e->chunk[i] = 0; }
+}
 int xhci_open(struct usb_dev *d, bool address) {
     struct xhci *x = d->hc;
     int c = command(x, 0, T(TRB_ENABLE));
@@ -261,6 +316,7 @@ void xhci_close(struct usb_dev *d) {
     d->ctx = 0;
     for (int i = 0; i < d->neps; i++) {
         ring_free(&d->ep[i].ring);
+        stream_free(&d->ep[i]);
         if (d->ep[i].buf) pmm_free(d->ep[i].buf);
         d->ep[i].buf = 0;
     }
@@ -271,10 +327,10 @@ int xhci_set_mps0(struct usb_dev *d) {
     return command(d->hc, d->hc->in_phys, T(TRB_EVALUATE) | who(d, 0)) == OK ? 0 : -EIO;
 }
 static void in_endpoint(struct usb_dev *d, struct usb_ep *p) {
-    u32 *e = context(d->hc, d->hc->in, p->dci + 1u), load = p->mps * (p->burst + 1u);
+    u32 *e = context(d->hc, d->hc->in, p->dci + 1u), load = p->type == EP_ISOCH ? p->len : p->mps * (p->burst + 1u);
     u64 at = p->ring.phys | 1;
-    e[0] = (u32)p->interval << 16;
-    e[1] = 3u << 1 | (p->type | (u32)(p->addr >> 7) << 2) << 3 | (u32)p->burst << 8 | (u32)p->mps << 16; /* interrupt or bulk, to us or from us */
+    e[0] = (u32)p->interval << 16 | (u32)p->mult << 8;
+    e[1] = (p->type == EP_ISOCH ? 0 : 3u) << 1 | (p->type | (u32)(p->addr >> 7) << 2) << 3 | (u32)p->burst << 8 | (u32)p->mps << 16; /* its kind, to us or from us; what comes at fixed times is never sent twice */
     e[2] = (u32)at;
     e[3] = (u32)(at >> 32);
     e[4] = p->type == EP_BULK ? 1024 : load << 16 | load;
@@ -313,10 +369,65 @@ static int recover(struct usb_dev *d, u32 dci, struct usb_ring *r, bool halted) 
     ring_clear(r);
     return command(x, r->phys | 1, T(TRB_DEQUEUE) | who(d, dci)) == OK ? 0 : -EIO;
 }
+static void stream_go(struct usb_ep *e) {
+    u64 f = irq_save();
+    e->head = e->ring.at;
+    e->pending = e->turn = 0;
+    e->heard = now_ns();
+    e->dry = false;
+    for (u32 i = 0; i < e->count; i++) stream_put(e, e->chunk[i / (STREAM_CHUNK / e->each)] + i % (STREAM_CHUNK / e->each) * e->each);
+    doorbell(e->dev->hc, e->dev->slot, e->dci);
+    irq_restore(f);
+}
 int xhci_restart(struct usb_ep *e) {
-    int r = recover(e->dev, e->dci, &e->ring, true);
-    if (!r) r = MIN(0, usb_control(e->dev, 0x02, 1, 0, e->addr, NULL, 0)); /* CLEAR_FEATURE(ENDPOINT_HALT): both sides count packets from zero again */
-    return r ? r : xhci_listen(e);
+    bool timed = e->type == EP_ISOCH;       /* such a one never halts, and nobody counts its packets */
+    if (e->stream) { e->pending = 0; if (e->got) e->got(e, NULL, 0); }
+    int r = recover(e->dev, e->dci, &e->ring, !timed);
+    if (!r && !timed) r = MIN(0, usb_control(e->dev, 0x02, 1, 0, e->addr, NULL, 0)); /* CLEAR_FEATURE(ENDPOINT_HALT): both sides count packets from zero again */
+    if (!r && e->stream) stream_go(e);
+    return r || e->stream ? r : xhci_listen(e);
+}
+
+/* ---- streams: beginning and end ---- */
+int xhci_stream_open(struct usb_ep *e) {
+    struct usb_dev *d = e->dev;
+    struct xhci *x = d->hc;
+    u32 frames = 1u << e->interval;         /* 125 us each */
+    for (e->each = 1024; e->each < e->len; e->each *= 2) {}
+    e->count = e->type == EP_BULK ? 32 : CLAMP(128u / frames, 8u, STREAM_CHUNKS * (STREAM_CHUNK / e->each)); /* 16 ms */
+    e->every = e->type == EP_BULK ? 1 : MAX(8u / frames, 1u);
+    e->pending = 0;
+    e->stream = true;
+    for (u32 i = 0; i * (STREAM_CHUNK / e->each) < e->count; i++) if (!(e->chunk[i] = xhci_buffer(x, STREAM_CHUNK / PAGE_SIZE))) { stream_free(e); return -ENOMEM; }
+    if (!ring_new(x, &e->ring)) { stream_free(e); return -ENOMEM; }
+    in_begin(d, 1 | 1u << e->dci);
+    in_endpoint(d, e);
+    int c = command(x, x->in_phys, T(TRB_CONFIGURE) | who(d, 0));
+    if (c == OK) return 0;
+    if (x->dead) xhci_halt(x);
+    ring_free(&e->ring);
+    stream_free(e);
+    return c == NO_BANDWIDTH || c == NO_RESOURCES ? -ENOSPC : -EIO;
+}
+void xhci_stream_start(struct usb_ep *e) { stream_go(e); }
+void xhci_stream_close(struct usb_ep *e) {
+    struct usb_dev *d = e->dev;
+    struct xhci *x = d->hc;
+    if (!e->ring.phys) return;
+    u64 f = irq_save();
+    e->got = NULL;                          /* whatever arrives from now on */
+    e->error = 0;
+    irq_restore(f);
+    int c = command(x, 0, T(TRB_STOP_EP) | who(d, e->dci));
+    struct usb_ring r = e->ring;
+    e->ring = (struct usb_ring){0};
+    in_begin(d, 1);
+    x->in[0] = 1u << e->dci;
+    int gone = command(x, x->in_phys, T(TRB_CONFIGURE) | who(d, 0));
+    if (gone != OK && c != OK && c != WRONG_STATE) fail(x, "an endpoint does not stop"); /* it could still write to our memory */
+    if (x->dead) xhci_halt(x);
+    ring_free(&r);
+    stream_free(e);
 }
 
 /* ---- bulk transfers ---- */
@@ -438,12 +549,12 @@ static bool xhci_start(struct xhci *x) {
     memset(x->dcbaa, 0, PAGE_SIZE);
     if (x->pads) x->dcbaa[0] = x->pad_phys;
     ring_clear(&x->cmd);
-    memset(x->ev.trb, 0, PAGE_SIZE);
+    memset(x->ev.trb, 0, EVENTS * sizeof(struct trb));
     x->ev.at = 0;
     x->ev.cycle = 1;
     u64 *erst = x->dcbaa + 256;             /* the list of event rings has one entry, on the same page */
     erst[0] = x->ev.phys;
-    erst[1] = RING;
+    erst[1] = EVENTS;
     x->irqs = x->found = 0;
     x->poll = 50 * MS;
     x->dead = x->halted = false;
@@ -511,6 +622,7 @@ static bool probe(struct xhci *x) {
     x->op = x->cap + (v & 0xFF);
     x->db = x->cap + (rd(x->cap, 0x14) & ~3u);
     x->rt = x->cap + (rd(x->cap, 0x18) & ~31u);
+    x->version = v >> 16;
     x->slots = s1 & 0xFF;
     x->ports = s1 >> 24;
     x->ctx = c1 & 1 << 2 ? 64 : 32;
@@ -531,7 +643,7 @@ static bool probe(struct xhci *x) {
     x->dcbaa_phys = page_new(x);
     x->in_phys = page_new(x);
     x->buf_phys = page_new(x);
-    x->ev.phys = page_new(x);
+    x->ev.phys = xhci_buffer(x, EVENTS * sizeof(struct trb) / PAGE_SIZE);
     if (!x->dcbaa_phys || !x->in_phys || !x->buf_phys || !x->ev.phys || !ring_new(x, &x->cmd)) return false;
     if (x->pads) {
         u32 unit = MAX(rd(x->op, PAGESIZE) & 0xFFFF, 1u);

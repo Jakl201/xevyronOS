@@ -376,10 +376,20 @@ address:
     format_size(b, sizeof b, net.tx_bytes); snprintf(a, sizeof a, "%s in %lu packets", b, (unsigned long)net.tx_packets); fact(u, "Sent", a);
     return y;
 }
+static int cameras_card(struct ui *u, int y) {
+    struct camerainfo ci[CAMERA_COUNT];
+    int n = 0;
+    for (int i = 0; i < CAMERA_COUNT; i++) if (!SC(camera, CAMERA_INFO, i, &ci[n]) && ci[n].present) n++;
+    heading(u, &y, "Camera");
+    card(u, &y, MAX(n, 1) * 44);
+    if (!n) fact(u, "Camera", "None was found");
+    for (int i = 0; i < n; i++) { char a[80]; snprintf(a, sizeof a, "Camera %d", i + 1); fact(u, n > 1 ? a : "Camera", ci[i].running ? "In use" : ci[i].name); }
+    return y;
+}
 static int sound_page(struct ui *u, int y) {
     static bool effects, loaded;
     if (!loaded) { loaded = true; effects = get_int("sounds", 1); }
-    if (!snd.present) { card(u, &y, 44); fact(u, "Output", safe ? "Not available after a safe start" : "No sound device was found"); return y; }
+    if (!snd.present) { card(u, &y, 44); fact(u, "Output", safe ? "Not available after a safe start" : "No sound device was found"); return cameras_card(u, y); }
     static int v;
     static bool sliding;
     heading(u, &y, "Output");
@@ -395,6 +405,7 @@ static int sound_page(struct ui *u, int y) {
     heading(u, &y, "Input");
     card(u, &y, 44);
     fact(u, "Microphone", !heard.present ? "None was found" : heard.recording ? "In use" : heard.device);
+    y = cameras_card(u, y);
     heading(u, &y, "Sounds");
     card(u, &y, 54 + 44);
     if (toggle(u, "Play interface sounds", "For notifications, the volume and emptying the Trash", &effects)) { apply_int("sounds", effects); if (effects) sound_play(SND_POP); }

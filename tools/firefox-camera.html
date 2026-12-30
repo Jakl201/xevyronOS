@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Camera</title>
+<!-- For the test firefox_camera: a page that wants to see something. The pictures are those of tools/camera.py: eight bars of color, below them a number in black and white. -->
+<style>body { margin: 0; background: #fff } button { position: absolute; left: 20px; top: 300px; width: 120px; height: 60px } #b { left: 160px } video { position: absolute; left: 330px; top: 0; width: 640px; height: 480px; background: #777 }</style>
+<button id="a">640 x 480</button><button id="b">1280 x 720</button><video id="v" autoplay playsinline muted></video>
+<script>
+const say = (...x) => dump('SAID ' + x.join(' ') + '\n'), wait = ms => new Promise(r => setTimeout(r, ms)), v = document.getElementById('v');
+const colors = [[255, 255, 255], [230, 220, 20], [20, 200, 220], [20, 180, 40], [210, 30, 200], [220, 30, 30], [30, 40, 220], [0, 0, 0]], c = new OffscreenCanvas(320, 240), g = c.getContext('2d', {willReadFrequently: true});
+function read(v) { g.drawImage(v, 0, 0, 320, 240); let n = 0, off = 0; for (let i = 0; i < 8; i++) { const at = y => g.getImageData(20 + i * 40, y, 1, 1).data, x = at(100), y = at(211); n |= (y[0] > 127) << i; for (let k = 0; k < 3; k++) off = Math.max(off, Math.abs(x[k] - colors[i][k])); } return [n, off]; }
+const count = async () => say('cameras', (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind == 'videoinput').length); let s;
+navigator.mediaDevices.ondevicechange = () => { say('changed'); count(); };
+async function press(w, h) {
+  if (s) { s.getTracks().forEach(t => t.stop()); s = v.srcObject = null; return say('stopped'); }
+  try {
+    say('asks'); s = await navigator.mediaDevices.getUserMedia({video: {width: {exact: w}, height: {exact: h}}}); const t = s.getVideoTracks()[0]; say('allowed', t.label); t.onended = () => { say('ended'); s = null; }; v.srcObject = s; const mine = s; while (v.videoWidth != w) await wait(30);
+    const seen = new Set(); let bad = 0, frames = 0, first = 0, last = 0; await new Promise(done => { const each = now => { const [n, o] = read(v); if (n < 24 && o < 45) seen.add(n); else { bad++; say('damaged', n, o); } first ||= now; last = now; ++frames < 45 && s == mine ? v.requestVideoFrameCallback(each) : done(); }; v.requestVideoFrameCallback(each); });
+    say('picture', v.videoWidth + 'x' + v.videoHeight, 'numbers', seen.size, 'damaged', bad, 'rate', Math.round((frames - 1) * 1000 / (last - first)));
+  } catch (e) { say('refused', e.name); }
+}
+a.onclick = () => press(640, 480); b.onclick = () => press(1280, 720); count().then(() => say('ready'));
+</script>
